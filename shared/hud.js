@@ -149,6 +149,9 @@
  *             3 Fourth of July, 4 New Year, 5 Thanksgiving; colours "decoColors" [3 rgb]) kept out of "keep" [[x0, y0, x1,
  *             y1] x up to 4]. The holiday comes from the "holiday" setting (shared/holidays.js): a layout whose theme has
  *             "holidays": true is drawn in "<theme>_<holiday>" while one is on.
+ *   bild      effect layer (shaders.js bild): a picture of an own design (shared/bild.js, tools/eigene_designs.py):
+ *             "bild" the picture's name in hud/bilder, "quelle" [x, y, w, h] the part shown in picture px (whole picture),
+ *             "deckkraft" 0..1 (1). The picture goes up once per connection as an ETC2 asset (1 byte a pixel).
  *   nav       image layer, always its own (never packed): turn-by-turn directions, Redline's (cauliflowermossgrape/
  *             idrive7-apps, MIT; shared/nav.js reads BMW's guidance service, shared/hud_nav.js draws the 200x76 picture:
  *             arrow, distance, street or lanes, "then", roundabouts). The picture is always 200x76; the widget's w / h
@@ -284,6 +287,7 @@ const smartTemps = require('./smart_temps');        // "showWhen": "abnormal", t
 const hudHoliday = require('./hud_holiday');
 const DemoShow = require('./demo_script');
 const Garland = require('./garland');               // the holiday light string (widget type "garland")
+const Bilder = require('./bild');                   // pictures of own designs (widget type "bild")
 const DEMO_AMBER = [255, 176, 40];      // the DEMO tag's colour
 const CAL_LAYOUTS = { grid: true, wincal: true, mapcal: true };
 // sharing the HUD with other kit apps (Redline, issue #4): kit/runtime/hud_claim.js, from cauliflowermossgrape's kit
@@ -554,6 +558,7 @@ class HudApp {
         this.tyres = { p: {}, t: {} };                                  // TPMS pressure (bar) and temperature (C) per corner FL FR RL RR
         this.activeName = null;          // the layout shown now ('off' = nothing)
         this.pixelBytes = 0;             // what the layout's image layers and glyph atlases cost of cluster-render's pixel memory
+        this.bilder = new Bilder(this.log, this.target);   // own designs' pictures (bild.js), kept across rebuilds
         this.atlases = new Map();        // "<conn>:<font>" -> { ref, c, ci, cols, rows, cellW, cellH, chars, bytes }: R8 assets, kept across rebuilds
         this.targetState = null;         // { state, holder, reason } of our target
         this.rpmF = null; this.rpmShown = null; this.lastTickT = 0;
@@ -898,6 +903,7 @@ class HudApp {
             this.layerStates.set(key, st);
             const name = () => { const w = this._widgetOf(ci, ref); return 'layer ' + ref + tag + (w ? ' (' + w + ')' : ''); };
             if (state === 'error' || (state === 'waiting' && !same)) this.log.warn(name() + ' ' + state + (reason ? ': ' + reason : ''));
+            if (state === 'error' && this.bilder.refused(ci, ref, reason)) setImmediate(() => this._rebuild());
             if (state === 'stalled' && !same) {
                 // normal for a moment after a rebuild (pixels on their way); a problem only if it lasts
                 clearTimeout(this.stallTimers.get(key));
@@ -924,6 +930,7 @@ class HudApp {
             const w = this._widgetOf(ci, ref);
             this.log.warn('refused ' + op + ' on ' + ref + tag + (w ? ' (' + w + ')' : '') + ': ' + reason);
             if (!this.refused) this.refused = (w || op) + ': ' + reason;   // the first one, until the next rebuild
+            if (op === 'asset' && this.bilder.refused(ci, ref, reason)) setImmediate(() => this._rebuild());
             this._statusSoon();
         });
         c.on('budget', (capKb, maxKb, reason) => this.log.info('budget' + tag + ' ' + capKb + '/' + maxKb + ' kb/s (' + reason + ')'));
@@ -1106,6 +1113,7 @@ class HudApp {
         this._guard('screen stop', () => this.screen.stop());
         this.clients.forEach((c) => c.close());
         this.atlases.clear();
+        this.bilder.clear();
         if (this.gEnvTex) this.gEnvTex.clear();
     }
 
@@ -1961,6 +1969,7 @@ class HudApp {
         this.layerStates.clear();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         this.refused = null;
+        this.bilder.begin();
         clearTimeout(this.statusAskT); this.statusAskT = null;
         this.car.setRedline(this.setting('redline'));
         const name = this._layoutName();
@@ -1973,12 +1982,14 @@ class HudApp {
             this._wazeWant();
             this.problem = null; this.layoutTheme = null; this.needsBoost = false; this.needsIntake = false; this.needsHv = false; this.needsFuel = false;
             this.log.info('off: nothing drawn, BMW\'s own ' + (this.target === 'panel' ? 'cluster' : 'HUD') + ' shows');
+            this.bilder.sweep();
             return;
         }
         let layout;
         try { layout = this.layouts.load(name); } catch (e) {
             this.problem = e.message;
             this.log.warn('layout "' + name + '" unusable (' + e.message + '); showing nothing');
+            this.bilder.sweep();
             this._wazeWant();
             return;
         }
@@ -2074,7 +2085,7 @@ class HudApp {
         });
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
         const atlasBytes = this._atlasBytes();
-        px += atlasBytes;
+        px += atlasBytes + this.bilder.sweep();
         this.pixelBytes = px;
         const n = this._layerRefs().length, counts = this._connCounts(plan);
         this.log.info('layout "' + layout.name + '": ' + shown.length + ' widgets, ' + this._layerCount(n) + ' (' + effects + ' effects, ' +
@@ -2215,6 +2226,13 @@ class HudApp {
                 this.log.info('widget "' + w.id + '": ' + x.cells + ' cells of ' + (w.w / x.cells).toFixed(1) + 'x' + w.h +
                     ' px; the glyphs keep their shape at w ' + x.cells * a.cellW + ', h ' + a.cellH);
             }
+        } else if (w.type === 'bild') {
+            const a = this.bilder.asset(c, x.ci, w.bild), d = this.bilder.pic(w.bild);
+            const q = Array.isArray(w.quelle) ? w.quelle : [0, 0, d.w, d.h];      // the part shown, in picture px
+            c.bind(ref, 'u_tex', a.ref);
+            c.uniform(ref, 'u_src', [q[0] / d.w, q[1] / d.h, q[2] / d.w, q[3] / d.h]);
+            c.uniform(ref, 'u_alpha', [isNum(w.deckkraft) ? Math.max(0, Math.min(1, w.deckkraft)) : 1]);
+            c.uniform(ref, 'u_dim', [this.nightOn ? NIGHT_DIM : 1]);
         } else if (w.type === 'gridlabels') this._paintGridLabels(x);
         else if (w.type === 'nav') this._navCreate(x);
         else if (w.type === 'garland') { x.tw = new Garland.Twinkle(w); this._blit(x, null, Garland.paint(w, x.tw.lvl, null)); }

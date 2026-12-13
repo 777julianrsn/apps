@@ -45,6 +45,7 @@ const TYPES = {
     ribbon: ['curve', 'span'],
     deco: [],
     nav: [],
+    bild: ['bild'],
 };
 const CLASSES = ['ambient', 'content', 'overlay', 'alert'];
 

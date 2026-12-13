@@ -127,6 +127,10 @@ Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno and Ribbon have no map wind
 
 More themes are on the way.
 
+### Eigene Designs (own designs, this fork)
+
+Your own pictures as themes: put a folder with a 1920x720 `hintergrund.png` (and optionally a `design.json` that places the speed, gear, rpm, bars and colours) into `eigene-designs/` of your fork; GitHub builds it into the app and the Store offers the update. Guide (German): [EIGENE_DESIGNS.md](../../EIGENE_DESIGNS.md).
+
 ## Off and drive modes
 
 - **Off (BMW's own cluster):** pick it as the theme and the app draws nothing, so BMW's cluster comes back.

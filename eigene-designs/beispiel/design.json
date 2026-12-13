@@ -1,0 +1,97 @@
+{
+  "name": "Beispiel",
+  "hintergrund": "hintergrund.png",
+  "schrift": "Outfit",
+  "gewicht": "Light",
+  "farben": {
+    "text": "#f2f5f8",
+    "dezent": "#7f8a99",
+    "akzent": "#3fd6e8"
+  },
+  "elemente": [
+    {
+      "zeigt": "tempo",
+      "x": 960,
+      "y": 205,
+      "groesse": 230,
+      "ausrichtung": "mitte",
+      "gewicht": "ExtraLight"
+    },
+    {
+      "zeigt": "einheit",
+      "x": 960,
+      "y": 470,
+      "groesse": 30,
+      "ausrichtung": "mitte",
+      "farbe": "dezent"
+    },
+    {
+      "zeigt": "gang",
+      "x": 1490,
+      "y": 360,
+      "groesse": 120,
+      "ausrichtung": "links",
+      "gewicht": "Regular"
+    },
+    {
+      "zeigt": "fahrmodus",
+      "x": 1494,
+      "y": 500,
+      "groesse": 26,
+      "farbe": "akzent",
+      "gewicht": "Medium",
+      "abstand": 3
+    },
+    {
+      "zeigt": "drehzahl",
+      "x": 430,
+      "y": 380,
+      "groesse": 64,
+      "ausrichtung": "rechts"
+    },
+    {
+      "zeigt": "text",
+      "text": "U/MIN",
+      "x": 430,
+      "y": 462,
+      "groesse": 22,
+      "ausrichtung": "rechts",
+      "farbe": "dezent",
+      "gewicht": "Medium"
+    },
+    {
+      "zeigt": "balken",
+      "wert": "drehzahl",
+      "x": 700,
+      "y": 540,
+      "breite": 520,
+      "hoehe": 8,
+      "segmente": 52,
+      "luecke": 2,
+      "farbe": "akzent"
+    },
+    {
+      "zeigt": "balken",
+      "wert": "tank",
+      "x": 220,
+      "y": 630,
+      "breite": 180,
+      "hoehe": 5,
+      "segmente": 18,
+      "luecke": 3,
+      "farbe": "text"
+    },
+    {
+      "zeigt": "oeltemperatur",
+      "x": 1700,
+      "y": 616,
+      "groesse": 26,
+      "ausrichtung": "rechts",
+      "farbe": "dezent",
+      "vorne": "ÖL "
+    }
+  ],
+  "infoleiste": {
+    "groesse": 26
+  }
+}

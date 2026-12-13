@@ -2,6 +2,10 @@
 
 Newest first. Dates are when the build was pushed.
 
+## Dec 13 2026 (fork: eigene Designs)
+
+- **Cluster Themes 0.19.12 (fork):** own designs. A folder in `eigene-designs/` (a 1920x720 picture and an optional `design.json`) becomes a theme you can pick on the Themes tab and per drive mode. A GitHub Action (`.github/workflows/eigene-designs.yml`, `tools/eigene_designs.py`) builds it into the app: the layout, the picture as an ETC2 texture (new widget type `bild`, `shared/bild.js`, about 1.2 MiB of cluster-render's pixel memory for a whole picture, plain RGBA at half size on a cluster-render without ETC2), the fonts in the sizes used, the preview pictures and the version. Guide in German: EIGENE_DESIGNS.md. Tested on the bench only, not on a car.
+
 ## Nov 28 2026
 
 - **Cluster Themes 0.19.11, HUD Widgets 0.15.10:** a **Power** setting in Cluster Themes (issue #37): hp or kW, whatever the speed unit. It starts on Match speed (hp with mph, kW with km/h), so nothing changes until you pick one. The Map tab and the README now use the new name of robertnisipeanu's app, Maps on cluster (it was Waze on Cluster). Not yet tested on a car.

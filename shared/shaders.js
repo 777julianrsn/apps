@@ -911,6 +911,25 @@ void main() {
 `;
 
 
+const BILD = `// A picture of an own design (shared/bild.js, widget type "bild") for a cluster-render "effect" layer (GLSL ES 1.00).
+// v_uv is 0..1 across the layer, (0,0) at the top-left. Uniforms from hud.js:
+//   u_tex     the picture (an ETC2 or RGBA asset, straight alpha)
+//   u_src     the part of the picture this layer shows: x, y, w, h as fractions of the picture
+//   u_alpha   0..1, the widget's "deckkraft"
+//   u_dim     brightness, 1 by day, NIGHT_DIM while the "nightDim" setting dims the theme
+precision mediump float;
+varying vec2 v_uv;
+uniform sampler2D u_tex;
+uniform vec4 u_src;
+uniform float u_alpha;
+uniform float u_dim;
+
+void main() {
+    vec4 c = texture2D(u_tex, u_src.xy + v_uv * u_src.zw);
+    gl_FragColor = vec4(c.rgb * u_dim, c.a * u_alpha);
+}
+`;
+
 const ATEXT = `// Atlas text for a cluster-render "effect" layer (GLSL ES 1.00): u_cells equal cells across the layer, each
 // showing one glyph of the R8 glyph atlas bound to u_font (u_grid.x columns by u_grid.y rows of cells), picked
 // by the codes in u_text (32 codes, 4 to a vec4; below 0 = empty). A new value is one uniform message, no
@@ -1757,4 +1776,4 @@ void main() {
 }
 `;
 
-module.exports = { shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH };
+module.exports = { shiftbar: SHIFTBAR, arc: ARC, revbar: REVBAR, lights: LIGHTS, fill: FILL, box: BOX, grid: GRID, segbar: SEGBAR, mdash: MDASH, mtach: MTACH, sdash: SDASH, boxes: BOXES, atext: ATEXT, meter: METER, gmeter: GMETER, revarc: REVARC, tiles: TILES, ribbon: RIBBON, deco: DECO, mview: MVIEW, vdash: VDASH, bild: BILD };

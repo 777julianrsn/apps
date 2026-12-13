@@ -1,0 +1,392 @@
+{
+  "schemaVersion": 2,
+  "name": "Beispiel",
+  "theme": "minimal",
+  "packWaste": 3,
+  "_about": "Eigenes Design aus eigene-designs/beispiel, gebaut von tools/eigene_designs.py. Nicht hier ändern: design.json im Ordner ändern, das Layout wird neu gebaut.",
+  "widgets": [
+    {
+      "id": "hintergrund",
+      "type": "bild",
+      "class": "content",
+      "z": 0,
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 660,
+      "bild": "eigen_beispiel_hintergrund",
+      "quelle": [
+        0,
+        0,
+        1920,
+        660
+      ]
+    },
+    {
+      "id": "tempo",
+      "type": "text",
+      "z": 5,
+      "x": 728,
+      "y": 205,
+      "w": 463,
+      "h": 165,
+      "text": "{{speed}}",
+      "font": "eigen_outfit_extralight_230",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "center"
+    },
+    {
+      "id": "einheit",
+      "type": "text",
+      "z": 5,
+      "x": 917,
+      "y": 470,
+      "w": 86,
+      "h": 33,
+      "text": "{{u:speedLc}}",
+      "font": "eigen_outfit_light_30",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "center"
+    },
+    {
+      "id": "gang",
+      "type": "text",
+      "z": 5,
+      "x": 1490,
+      "y": 360,
+      "w": 212,
+      "h": 91,
+      "text": "{{gear}}",
+      "font": "eigen_outfit_regular_120",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "left",
+      "hotWhen": "now"
+    },
+    {
+      "id": "fahrmodus",
+      "type": "text",
+      "z": 5,
+      "x": 1494,
+      "y": 500,
+      "w": 264,
+      "h": 25,
+      "text": "{{mode}}",
+      "font": "eigen_outfit_medium_26",
+      "color": [
+        63,
+        214,
+        232,
+        255
+      ],
+      "align": "left",
+      "spacing": 3
+    },
+    {
+      "id": "drehzahl",
+      "type": "text",
+      "z": 5,
+      "x": 257,
+      "y": 380,
+      "w": 173,
+      "h": 51,
+      "text": "{{rpm}}",
+      "font": "eigen_outfit_light_64",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "right"
+    },
+    {
+      "id": "text",
+      "type": "text",
+      "z": 5,
+      "x": 349,
+      "y": 462,
+      "w": 81,
+      "h": 22,
+      "text": "U/MIN",
+      "font": "eigen_outfit_medium_22",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "right"
+    },
+    {
+      "id": "balken",
+      "type": "meter",
+      "class": "content",
+      "z": 2,
+      "x": 700,
+      "y": 540,
+      "w": 520,
+      "h": 8,
+      "signal": "rpm",
+      "min": 0,
+      "max": 7000,
+      "segments": 52,
+      "gap": 2,
+      "colors": [
+        [
+          63,
+          214,
+          232,
+          255
+        ],
+        [
+          63,
+          214,
+          232,
+          255
+        ],
+        [
+          255,
+          42,
+          42,
+          255
+        ]
+      ],
+      "at": [
+        0.6,
+        0.86
+      ],
+      "trackColor": [
+        255,
+        255,
+        255,
+        34
+      ]
+    },
+    {
+      "id": "balken2",
+      "type": "meter",
+      "class": "content",
+      "z": 2,
+      "x": 220,
+      "y": 630,
+      "w": 180,
+      "h": 5,
+      "signal": "fuel",
+      "min": 0,
+      "max": 1,
+      "segments": 18,
+      "gap": 3,
+      "colors": [
+        [
+          255,
+          42,
+          42,
+          255
+        ],
+        [
+          242,
+          245,
+          248,
+          255
+        ],
+        [
+          242,
+          245,
+          248,
+          255
+        ]
+      ],
+      "at": [
+        0.15,
+        1
+      ],
+      "trackColor": [
+        255,
+        255,
+        255,
+        34
+      ]
+    },
+    {
+      "id": "oeltemperatur",
+      "type": "text",
+      "z": 5,
+      "x": 1573,
+      "y": 616,
+      "w": 127,
+      "h": 28,
+      "text": "ÖL {{oil}}{{u:temp}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "right"
+    },
+    {
+      "id": "leiste_l",
+      "type": "fill",
+      "class": "content",
+      "z": 0,
+      "x": 0,
+      "y": 660,
+      "w": 1380,
+      "h": 60,
+      "color": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "stripRow": "l"
+    },
+    {
+      "id": "leiste_r",
+      "type": "fill",
+      "class": "content",
+      "z": 0,
+      "x": 1460,
+      "y": 660,
+      "w": 460,
+      "h": 60,
+      "color": [
+        0,
+        0,
+        0,
+        255
+      ],
+      "stripRow": "r"
+    },
+    {
+      "id": "l_uhr",
+      "type": "text",
+      "z": 3,
+      "x": 185,
+      "y": 673,
+      "w": 83,
+      "h": 33,
+      "text": "{{time}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "right",
+      "stripRow": "l"
+    },
+    {
+      "id": "l_ampm",
+      "type": "text",
+      "z": 3,
+      "x": 274,
+      "y": 673,
+      "w": 50,
+      "h": 33,
+      "text": "{{ampm}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "left",
+      "stripRow": "l"
+    },
+    {
+      "id": "l_reichweite",
+      "type": "text",
+      "z": 3,
+      "x": 900,
+      "y": 673,
+      "w": 90,
+      "h": 33,
+      "text": "{{range}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "right",
+      "stripRow": "l"
+    },
+    {
+      "id": "l_reichweite_e",
+      "type": "text",
+      "z": 3,
+      "x": 996,
+      "y": 673,
+      "w": 40,
+      "h": 33,
+      "text": "{{u:distLc}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "left",
+      "stripRow": "l"
+    },
+    {
+      "id": "l_aussen",
+      "type": "text",
+      "z": 3,
+      "x": 1690,
+      "y": 673,
+      "w": 66,
+      "h": 33,
+      "text": "{{ambientN}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        242,
+        245,
+        248,
+        255
+      ],
+      "align": "right",
+      "stripRow": "r"
+    },
+    {
+      "id": "l_aussen_e",
+      "type": "text",
+      "z": 3,
+      "x": 1762,
+      "y": 673,
+      "w": 40,
+      "h": 33,
+      "text": "{{u:temp}}",
+      "font": "eigen_outfit_light_26",
+      "color": [
+        127,
+        138,
+        153,
+        255
+      ],
+      "align": "left",
+      "stripRow": "r"
+    }
+  ]
+}

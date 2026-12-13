@@ -57,7 +57,9 @@ const STALL_MS = Math.max(0, Number(process.env.BENCH_STALL_MS) || 0);
 const TOTAL_LAYERS = 32;
 const PIXEL_BYTES = (process.env.BENCH_PIXEL_MIB === undefined ? 16 : Math.max(0, Number(process.env.BENCH_PIXEL_MIB) || 0)) * 1024 * 1024;
 // the service's accounting: an image or asset costs its bytes twice (compositor.cpp: the pixels and a rectangle scratch)
-function pixelBytes() { let n = 0; layers.forEach((l) => { if (l.image) n += l.iw * l.ih * (l.bpp || 4) * 2; }); return n; }
+function pixelBytes() { let n = 0; layers.forEach((l) => { if (l.image) n += l.cost !== undefined ? l.cost : l.iw * l.ih * (l.bpp || 4) * 2; }); return n; }
+// ETC2 assets (own designs' pictures, shared/bild.js) are decoded here for the page, whose WebGL has no ETC2
+const etc2 = require('../shared/bild_etc2');
 function layerCount() { let n = 0; layers.forEach((l) => { if (l.kind !== 'asset') n++; }); return n; }
 const TOTAL_ASSETS = 32, ASSETS_PER_CLIENT = 16;   // CompositorLimits assets / assets_per_client
 const mib = (b) => (b / 1048576).toFixed(1) + ' MiB';
@@ -314,19 +316,21 @@ const renderServer = net.createServer((sock) => {
                 // PROTOCOL.md "asset": an R8 or RGBA8 texture, not drawn, not a layer; effect layers sample it through "bind".
                 // The service's limits: 32 assets, 16 per client, 1..2048 a side, within one frame message; pixel memory twice its bytes.
                 if (!TARGETS[m.target]) return refuse('asset', m.ref, 'unknown target ' + m.target);
-                const format = m.format || 'rgba8', bpp = format === 'r8' ? 1 : format === 'rgba8' ? 4 : 0;
+                const format = m.format || 'rgba8', bpp = format === 'r8' ? 1 : format === 'rgba8' || format === 'etc2rgba' ? 4 : 0;
                 if (!bpp) return refuse('asset', m.ref, 'unknown asset format ' + format);
+                if (format === 'etc2rgba' && (m.w % 4 || m.h % 4)) return refuse('asset', m.ref, 'etc2rgba needs w and h in multiples of 4');
                 if (!(m.w > 0 && m.h > 0 && m.w <= 2048 && m.h <= 2048 && m.w * m.h * bpp + 64 <= 1920 * 720 * 4 + 64)) return refuse('asset', m.ref, 'asset size out of range');
                 let all = 0, mine = 0;
                 layers.forEach((o) => { if (o.kind === 'asset') { all++; if (o.conn === conn) mine++; } });
                 if (all >= TOTAL_ASSETS || mine >= ASSETS_PER_CLIENT) return refuse('asset', m.ref, 'too many assets');
-                if (PIXEL_BYTES && pixelBytes() + m.w * m.h * bpp * 2 > PIXEL_BYTES) return refuse('asset', m.ref, "the service's pixel memory is full");
+                if (PIXEL_BYTES && pixelBytes() + (format === 'etc2rgba' ? m.w * m.h : m.w * m.h * bpp * 2) > PIXEL_BYTES) return refuse('asset', m.ref, "the service's pixel memory is full");
                 layers.set(key, {
                     key, conn, ref: m.ref, app: st.app, kind: 'asset', target: m.target, format, bpp, class: '-', z: 0,
                     x: 0, y: 0, w: m.w, h: m.h, iw: m.w, ih: m.h, visible: 0, opacity: 1, exclusive: 0, uniforms: {},
                     image: Buffer.alloc(m.w * m.h * bpp), state: 'shown', reason: '',
+                    compressed: format === 'etc2rgba', cost: format === 'etc2rgba' ? m.w * m.h : undefined,
                 });
-                log('info', 'asset ' + m.ref + ': ' + format + ' ' + m.w + 'x' + m.h + ' (' + mib(m.w * m.h * bpp * 2) + ' of pixel memory)');
+                log('info', 'asset ' + m.ref + ': ' + format + ' ' + m.w + 'x' + m.h + ' (' + mib(format === 'etc2rgba' ? m.w * m.h : m.w * m.h * bpp * 2) + ' of pixel memory)');
                 writeEv(sock, { ev: 'layer', ref: m.ref, state: 'shown' });
                 sceneChanged();
                 return;
@@ -415,7 +419,12 @@ const renderServer = net.createServer((sock) => {
         if (l.kind !== 'image' && l.kind !== 'asset') return bad('frame for a ' + l.kind + ' layer (ref ' + ref + ')');
         const head = 14 + n * 8, bpp = l.bpp || 4;
         const px = body.slice(head);
-        if (n === 0) {
+        if (n === 0 && l.compressed) {
+            if (px.length !== l.iw * l.ih) return bad('etc2rgba frame for ref ' + ref + ' is ' + px.length + ' bytes, needs ' + l.iw * l.ih);
+            etc2.decode(px, l.iw, l.ih).copy(l.image);
+        } else if (l.compressed) {
+            return bad('etc2rgba asset ' + ref + ' takes whole frames only');
+        } else if (n === 0) {
             if (px.length !== l.image.length) return bad('whole frame for ref ' + ref + ' is ' + px.length + ' bytes, layer needs ' + l.image.length);
             px.copy(l.image);
         } else {
