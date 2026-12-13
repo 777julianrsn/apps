@@ -2,7 +2,7 @@
   "id": "cluster_themes",
   "title": "Cluster Themes",
   "description": "Redraws the instrument cluster: GT3 race dash, M-style, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno (BMW-coloured readout tiles) or Ribbon (with holiday editions), with shift lights, boost, temps, tyres, a G-meter and a 0-60 timer",
-  "version": "0.19.16",
+  "version": "0.19.17",
   "maxDiskUsage": 67108864,
   "vendor": "custom",
   "loggingId": "OAC1",
@@ -1196,8 +1196,26 @@
       ]
     },
     {
+      "key": "g20View",
+      "label": "G20 centre view",
+      "type": "choice",
+      "default": "map",
+      "options": [
+        ["map", "Karte"],
+        ["music", "Musik"],
+        ["g", "G-Meter"],
+        ["bc", "BMW BC"]
+      ]
+    },
+    {
+      "key": "g20NativeStrip",
+      "label": "G20: keep BMW strip",
+      "type": "bool",
+      "default": false
+    },
+    {
       "key": "keepStrip",
-      "label": "Leave BMW's bottom strip clear",
+      "label": "Other themes: keep BMW strip",
       "type": "bool",
       "default": true
     },
