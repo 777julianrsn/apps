@@ -1,0 +1,47 @@
+# Eigene Designs für Cluster Themes (EIGENE_DESIGNS.md): bei jedem Push in eigene-designs/ baut
+# tools/eigene_designs.py die Designs in die App ein (Layouts, Bilder, Schriften, Vorschaubilder, Auswahllisten,
+# Version) und checkt das Ergebnis wieder ein. Danach bietet der MGU Store das Update an.
+name: Eigene Designs einbauen
+
+on:
+  push:
+    paths:
+      - 'eigene-designs/**'
+      - 'tools/eigene_designs.py'
+      - 'tools/eigene_pruefen.js'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: eigene-designs
+  cancel-in-progress: false
+
+jobs:
+  bauen:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+      - name: Werkzeuge
+        run: pip install pillow numpy etcpak
+      - name: Designs bauen und prüfen
+        run: python3 tools/eigene_designs.py
+      - name: Ergebnis einchecken
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A apps/cluster_themes eigene-designs
+          if git diff --cached --quiet; then
+            echo "Nichts geändert."
+          else
+            V=$(python3 -c "import json; print(json.load(open('apps/cluster_themes/app.json'))['version'])")
+            git commit -m "Eigene Designs eingebaut (Cluster Themes $V)"
+            git push
+          fi
