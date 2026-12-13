@@ -656,7 +656,7 @@ class HudApp {
         this.needsBoost = /boost/.test(j);
         this.needsIntake = /intake/.test(j);
         this.needsHv = /hvSoc/.test(j);
-        this.needsFuel = /fuel/i.test(j);
+        this.needsFuel = /fuel/i.test(j) || shown.some(w => w.type === 'g20plate');
     }
     /** A sensor's value now, as its slot shows it ('--' without one). */
     sensorValue(sn) { return sn ? this._token(sn.tok) : '--'; }

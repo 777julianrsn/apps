@@ -2,7 +2,9 @@
 // G20 developer prototype, straight RGBA. No Canvas, browser or external library on the target.
 const zlib = require('zlib');
 const source = require('./hud_data');
-const W = 1920, H = 646, BYTES = W * H * 4;
+const W = 1920, PLATE_H = 646, H = 720, BYTES = W * H * 4;
+const PLATE_BYTES = W * PLATE_H * 4;
+const textRaster = require('./hud_text');
 const finite = v => typeof v === 'number' && isFinite(v);
 function unpack(s, len) {
     const b = zlib.inflateSync(Buffer.from(s, 'base64'));
@@ -67,10 +69,15 @@ function load(host, x) {
     const spec = source.json('g20/' + w.asset + '.json');
     if (spec.id !== w.asset) throw Error('G20 plate unavailable');
     const map = !!(w.hole && host.setting('mapUp') === true);
-    const pix = unpack(map && spec.mapBase || spec.rgba, BYTES);
+    const pix = Buffer.alloc(BYTES);
+    unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
+    // The label in the old art was the selected design, not the live drive mode.
+    // Remove it using the neighbouring background on each row; the live mode is
+    // shown in the lower strip only when the vehicle supplies it.
+    if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
     if (map) {
         const r = host.mapRect;
-        if (!r || r.x < 0 || r.y < 0 || r.x+r.w > W || r.y+r.h > H) throw Error('G20 map geometry');
+        if (!r || r.x < 0 || r.y < 0 || r.x+r.w > W || r.y+r.h > PLATE_H) throw Error('G20 map geometry');
         if([r.x,r.y,r.w,r.h].join(',')!==spec.plan.hole.join(','))throw Error('G20 map mismatch');
         windowMask(pix,r,spec.plan);
     }
@@ -93,7 +100,7 @@ function load(host, x) {
         }
         shift={pix,a:g,glyphs:atlas,showDNumber:spec.showDNumber};
     }
-    return { pix, a, map, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false };
+    return { pix, a, map, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
 }
 function pos(axis, v) {
     if (!finite(v) || v < 0) return null;
@@ -109,6 +116,91 @@ function box(base, x, y, w, h) {
         base.copy(buf,row*w*4,offset,offset+w*4);
     }
     return {rect:{x,y,w,h},buf};
+}
+// These are restricted to the known readout areas, not a full opaque panel.
+// Preserve the upper telltales, camera opening, centre OEM information area,
+// seat-belt warning window (x587..626) and the original gear window (x1380..1460).
+// If a replacement has no real data, leave the corresponding OEM pixels clear.
+function eraseDesignMode(pix) {
+    const l=826,r=1094;
+    for(let y=600;y<637;y++){
+        const a=4*(y*W+l-1),b=4*(y*W+r);
+        for(let x=l;x<r;x++){
+            const o=4*(y*W+x),t=(x-l+1)/(r-l+1);
+            for(let k=0;k<3;k++)pix[o+k]=Math.round(pix[a+k]*(1-t)+pix[b+k]*t);
+        }
+    }
+}
+function solid(part, x, y, w, h, color) {
+    const b=part.buf,pitch=part.rect.w;
+    for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++){
+        const o=4*(j*pitch+i);b[o]=color[0];b[o+1]=color[1];b[o+2]=color[2];b[o+3]=255;
+    }
+}
+function label(part,x,y,w,h,s,font,color) {
+    const m=textRaster.drawText(w,h,s,{font,color,align:'center'});
+    for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+        const q=4*(j*w+i),a=m[q+3];if(!a)continue;
+        const o=4*((j+y)*part.rect.w+i+x);
+        for(let k=0;k<3;k++)part.buf[o+k]=Math.round((part.buf[o+k]*(255-a)+m[q+k]*a)/255);
+        part.buf[o+3]=255;
+    }
+}
+const BLACK=[0,0,0,255], WHITE=[244,247,252,255], DIM=[158,173,194,255], TRACK=[43,50,62,255];
+function column(part,x,w,title,value,color) {
+    label(part,x,3,w,27,title,'head',DIM);
+    label(part,x,24,w,36,value,'unit',color||WHITE);
+}
+function readouts(host,d,now){
+    const enabled=host.setting('keepStrip')!==true&&!d.demo;
+    if(!enabled)return {enabled:false};
+    const pct=finite(host.fuelObd)&&finite(host.fuelObdAt)&&now-host.fuelObdAt>=0&&now-host.fuelObdAt<60000&&host.fuelObd>=0&&host.fuelObd<=100?Math.round(host.fuelObd):null;
+    const litres=finite(host.fuelL)&&host.fuelL>=0&&host.fuelL<255?Math.round(host.fuelL):null;
+    const range=finite(host.rangeKm)&&host.rangeKm>=0&&host.rangeKm<4095?Math.round(host.rangeKm):null;
+    const ambient=finite(host.ambient)&&host.ambient>=-60&&host.ambient<=70?host.ambient:null;
+    const oil=finite(d.oil)&&d.oil>=-48&&d.oil<=200?d.oil:null;
+    const temp=typeof host._us==='function'&&host._us('temp')?'F':'C';
+    const fmt=(n,dec)=>n===null?null:(temp==='F'?n*9/5+32:n).toFixed(dec)+'°'+temp;
+    const time=typeof host._token==='function'?host._token('time'):'';
+    const ampm=typeof host._token==='function'?host._token('ampm'):'';
+    const mode=typeof host._token==='function'?host._token('mode'):'';
+    const actualMode=/^(ADAPTIVE|COMFORT|ECO PRO( INDIVIDUAL)?|SPORT( PLUS| INDIVIDUAL)?)$/.test(mode)?mode:'';
+    return {enabled:true,pct,litres,range,ambient:fmt(ambient,1),oil:fmt(oil,0),time:/^\d{1,2}:\d{2}$/.test(time)?time+(ampm?' '+ampm:'' ):'',mode:actualMode};
+}
+function readoutParts(p,r){
+    // The first 14 rows close the gap between the old 646px plate and the OEM strip.
+    // The middle strip and OEM gear / belt regions remain transparent below row 660.
+    const bridge=box(p.pix,0,PLATE_H,W,14);
+    if(r.enabled)solid(bridge,0,0,W,14,BLACK);
+    const left=box(p.pix,0,660,570,60),right=box(p.pix,1460,660,460,60),mode=box(p.pix,1120,660,260,60);
+    // Draw only with trustworthy replacements for the underlying readouts.
+    const haveLeft=r.enabled&&r.range!==null&&!!r.time;
+    const haveRight=r.enabled&&r.ambient!==null;
+    const haveFuel=haveLeft&&(r.pct!==null||r.litres!==null);
+    const haveOil=haveRight&&r.oil!==null;
+    const edgeL=box(p.pix,0,385,56,199),edgeR=box(p.pix,W-56,385,56,199);
+    if(haveFuel)solid(edgeL,0,0,56,199,BLACK);
+    if(haveOil)solid(edgeR,0,0,56,199,BLACK);
+    if(haveLeft){
+        solid(left,0,0,570,60,BLACK);
+        column(left,35,155,'TANK',r.pct!==null?r.pct+'%':r.litres!==null?r.litres+' L':'--',r.pct!==null&&r.pct<=12?[255,111,85,255]:WHITE);
+        column(left,195,160,'RANGE',r.range+' KM');
+        column(left,360,195,'TIME',r.time);
+    }
+    if(haveRight){
+        solid(right,0,0,460,60,BLACK);
+        column(right,10,205,'OUTSIDE',r.ambient);
+        column(right,225,205,'OIL',r.oil===null?'--':r.oil);
+    }
+    if(r.enabled&&r.mode){
+        solid(mode,0,0,260,60,BLACK);
+        const a=r.mode.split(' ');
+        if(r.mode.length>13){
+            label(mode,0,4,260,27,a.slice(0,-1).join(' '),'head',DIM);
+            label(mode,0,28,260,27,a[a.length-1],'head',WHITE);
+        }else label(mode,0,13,260,37,r.mode,'unit',WHITE);
+    }
+    return [bridge,left,right,mode,edgeL,edgeR];
 }
 function stageString(d,host,showDNumber){
     // No inference from rpm, driving mode or speed. The OEM status line stays visible.
@@ -166,12 +258,12 @@ function movement(p, rail, from, to) {
 function update(host,x,now,force) {
     if(!force && now-x.lastPaint<33)return;
     x.lastPaint=now;
-    if(x.g20&&(x.g20.map!==!!(x.w.hole&&host.setting('mapUp'))||x.g20.style!==markName(host)))x.g20=null;
+    if(x.g20&&(x.g20.map!==!!(x.w.hole&&host.setting('mapUp')===true)||x.g20.style!==markName(host)))x.g20=null;
     const p=x.g20||(x.g20=load(host,x)),d=host.car.data();
     const speed=d&&d.speed;
     if(host.setting('units')!=='metric'||!finite(speed)||speed<0||speed>399){
         if(!p.blank||force)host._blit(x,null,Buffer.alloc(BYTES));
-        p.blank=true;p.started=false;p.value=null;p.last=[];return;
+        p.blank=true;p.started=false;p.value=null;p.last=[];p.readoutKey=null;return;
     }
     p.blank=false;
     const full=force||!p.started,parts=[],v=Math.round(speed);
@@ -202,6 +294,14 @@ function update(host,x,now,force) {
         });
         if(full||text!==p.letter||overlaps)parts.push(number(p.shift,text));
         p.letter=text;
+    }
+    if(full||now-p.readoutAt>=250){
+        p.readoutAt=now;
+        const rd=readouts(host,d,now),key=JSON.stringify(rd);
+        if(full||key!==p.readoutKey){
+            p.readoutKey=key;
+            readoutParts(p,rd).forEach(part=>parts.push(part));
+        }
     }
     if(full){
         const composite=Buffer.from(p.pix);

@@ -10,10 +10,10 @@ function mapAlpha(x,y,p) {
  const norm=(v-212)/245,offset=norm*norm*(g?62:93);
  const w=g?190:s?238:245;
  const side=smooth((Math.min(u,1087-u)-offset-(s?116:12))/w);
- const top=smooth(v/111),bottom=smooth(((m?418:448)-v)/102);
+ const top=smooth(v/155),bottom=smooth(((m?418:448)-v)/140);
  const contour=smooth(Math.min(x-left,right-x,rows[rows.length-1][0]-yy)/85);
  const shoulder=m?smooth((Math.min(u,1087-u)-50-77*smooth((v-130)/208))/215):1;
- return Math.round(255*top*bottom*side*contour*shoulder)
+ return Math.round(222*top*bottom*side*contour*shoulder)
 }
 
 module.exports={mapAlpha};
