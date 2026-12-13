@@ -775,7 +775,7 @@ class HudApp {
         keys[channel] = null;
         if (!down || down.panel !== x || now < down.when || now - down.when > 1000 ||
             (this.g20LastPress != null && down.when - this.g20LastPress < 220)) return;
-        const next = { map: 'music', music: 'g', g: 'map' }[this.setting('g20View')];
+        const next = { map: 'music', music: 'dash', dash: 'g', g: 'map' }[this.setting('g20View')];
         if (!next) return;
         this.g20LastPress = now;
         this.g20Keys = null;
@@ -884,6 +884,10 @@ class HudApp {
         };
         // Passive subscription only. The optional Light proxy may be absent on older units.
         if (this.target === 'panel' && this.ctx.settings.item('g20BcKey')) {
+            if (this.ctx.settings.item('g20View').options.some(o => o[0] === 'dash')) {
+                this.g20Art = new (require('./g20_art'))();
+                extra[MEDIA_IF].coverArt = v => this.g20Art.feed(v);
+            }
             extra['de.bmw.body.Light'] = {
                 IndicatorSteeringColumn: v => this._g20Key(0, v, Date.now()),
                 IndicatorSteeringColumnComplete: v => this._g20Key(1, v, Date.now()),
@@ -1039,7 +1043,7 @@ class HudApp {
     _wazeWant() {
         if (!this.waze) return;
         const centre = /^g20_/.test(this.activeName) ? this.setting('g20View') : 'map';
-        const on = !!(this.started && this.setting('mapInTheme') === true && this.mapLayout && (!centre || centre === 'map'));
+        const on = !!(this.started && this.setting('mapInTheme') === true && this.mapLayout && (!centre || centre === 'map' || centre === 'dash'));
         this.waze.want(on);
         this._mapHost(on ? this.mapRect : null);
     }
@@ -2284,7 +2288,7 @@ class HudApp {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
-            else ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
+            else ref = c.effect(Object.assign({ fs: w.type === 'g20wings' ? g20Plate().sweep : w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
@@ -2678,6 +2682,7 @@ class HudApp {
                 title = rows[0] || ''; artist = rows[1] || '';
             }
             if (title !== m.title || artist !== m.artist) { m.elapsed = 0; m.total = 0; m.moved = 0; }
+            if (this.g20Art) this.g20Art.track(v, title, artist);
             m.title = title; m.artist = artist;
         } else {
             const e = Number(v.elapsed), t = Number(v.total);
@@ -2771,7 +2776,7 @@ class HudApp {
     }
 
     _update(x, now, force) {
-        if (x.w.type === 'g20strip') return; // driven by the plate, including signal loss
+        if (x.w.type === 'g20strip' || x.w.type === 'g20wings') return; // driven by the plate, including signal loss
         if (x.w.type === 'g20plate') return g20Plate().update(this, x, now, force);
         const w = x.w;
         if (w.type === 'atext') {

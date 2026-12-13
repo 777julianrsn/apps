@@ -520,8 +520,8 @@ class Page {
         cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
         y += 54;
         note(cv, CX, y + 26, [
-            'BC kurz drücken und loslassen für Karte, Musik und G-Meter. Langes Drücken wechselt die Ansicht nicht.',
-            'BMW Original beendet das G20-Design. Mit Karte, Musik oder G-Meter kommst du zurück.',
+            'BC kurz drücken für Karte, Musik, Dashboard und G-Meter. Langes Drücken wechselt die Ansicht nicht.',
+            'Das Dashboard verbindet Karte und Musik. BMW Original beendet das G20-Design.',
             'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
             'with cluster-render 0.8.2 or newer.',
             'Choose the navigation app on your phone.',

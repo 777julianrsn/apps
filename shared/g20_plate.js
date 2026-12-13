@@ -70,14 +70,14 @@ function load(host, x) {
     const spec = source.json('g20/' + w.asset + '.json');
     if (spec.id !== w.asset) throw Error('G20 plate unavailable');
     const view=host.setting('g20View')||'map';
-    const custom=view==='music'||view==='g';
-    const map=custom||!!(w.hole && host.setting('mapUp')===true);
+    const live=!!(w.hole&&(view==='map'||view==='dash')&&host.setting('mapUp')===true);
+    const map=view!=='map'||live;
     const pix = Buffer.alloc(BYTES);
     unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
     extendWings(pix,w.asset);
     // The original artwork includes a static mode caption. Always clear it, even in OEM mode.
     if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
-    if (map && !custom) {
+    if (live) {
         const r = host.mapRect;
         if (!r || r.x < 0 || r.y < 0 || r.x+r.w > W || r.y+r.h > PLATE_H) throw Error('G20 map geometry');
         if([r.x,r.y,r.w,r.h].join(',')!==spec.plan.hole.join(','))throw Error('G20 map mismatch');
@@ -103,7 +103,7 @@ function load(host, x) {
         shift={pix,a:g,glyphs:atlas,showDNumber:spec.showDNumber};
     }
     const lower=host.setting('g20NativeStrip')===true?null:makeSill(pix,w.asset);
-    return { pix, lower, a, map, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
+    return { pix, lower, a, map, live, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
 }
 function pos(axis, v) {
     if (!finite(v) || v < 0) return null;
@@ -146,7 +146,8 @@ function splitLayers(shown,host){
         type:'g20strip',own:true,y:H,h:720-H,class:plate.class,z:plate.z,conn:plate.conn
     },s));
     // The plate paints the strip images. Create their handles first.
-    shown.splice(i,1,...strips,Object.assign({},plate,{h:H}));
+    shown.splice(i,1,...strips,Object.assign({},plate,{h:H}),
+        {id:'g20Wings',type:'g20wings',class:plate.class,conn:plate.conn,x:0,y:0,w:W,h:H,z:plate.z+1});
 
 }
 function clearStrips(host){
@@ -431,20 +432,20 @@ function update(host,x,now,force) {
     if(!force && now-x.lastPaint<33)return;
     x.lastPaint=now;
     const view=host.setting('g20View')||'map';
-    const wide=view==='music'||view==='g'||!!(x.w.hole&&host.setting('mapUp')===true);
-    if(x.g20&&(x.g20.view!==view||x.g20.map!==wide||x.g20.style!==markName(host)))x.g20=null;
+    const live=!!(x.w.hole&&(view==='map'||view==='dash')&&host.setting('mapUp')===true);
+    if(x.g20&&(x.g20.view!==view||x.g20.live!==live||x.g20.style!==markName(host)))x.g20=null;
     const p=x.g20||(x.g20=load(host,x)),d=host.car.data();
     const speed=d&&d.speed;
     if(host.setting('units')!=='metric'||!finite(speed)||speed<0||speed>399){
         if(!p.blank||force){
             host._blit(x,null,Buffer.alloc(BYTES));
             clearStrips(host);
-            x.motion=null;
+            x.motion=null;x.slide=null;sweepStart(host,null);
         }
         p.blank=true;p.started=false;p.value=null;p.last=[];p.readoutKey=null;return;
     }
     p.blank=false;
-    const full=force||!p.started||!!(x.motion&&!x.motion.frame),parts=[],v=Math.round(speed);
+    const full=force||!p.started,parts=[],v=Math.round(speed);
 
     p.rails.forEach((rail,i)=>{
         // The host's fallback assumes a reference engine. Use only a fresh percentage reported by the car.
@@ -482,7 +483,7 @@ function update(host,x,now,force) {
             updateReadouts(host,p,rd,parts);
         }
     }
-    if(p.view==='music'||p.view==='g')centre(host,p,now,full,parts);
+    if(p.view!=='map')centre(host,x,p,now,full,parts);
     paintFrame(host,x,p,now,full,parts);
     p.started=true;
 }
@@ -496,57 +497,130 @@ function fit(text,font,w){
     while(s.length&&textRaster.measure(s+'...',font,0)>w)s=s.slice(0,-1);
     return s+'...';
 }
-function centre(host,p,now,full,parts){
-    const music=p.view==='music',rect={x:820,y:222,w:280,h:279};
-    const overlap=parts.some(t=>{
-        const r=t.rect;
-        return r.x<1100&&r.x+r.w>820&&r.y<501&&r.y+r.h>222;
+const PINK=[255,54,93];
+function blend(q,x,y,color,opacity) {
+    const b=q.buf,i=(y*q.rect.w+x)*4;
+    const bg=(1-opacity)*b[i+3]/255, a=opacity+bg;
+    if(!a)return;
+    for(let k=0;k<3;k++)b[i+k]=Math.round((b[i+k]*bg+color[k]*opacity)/a);
+    b[i+3]=Math.round(a*255);
+}
+function roundMask(x,y,w,h,r){
+    const u=Math.max(0,r-.5-Math.min(x,w-1-x)),v=Math.max(0,r-.5-Math.min(y,h-1-y));
+    return sat(r+.5-Math.sqrt(u*u+v*v));
+}
+function album(q,art,left,top,n){
+    const radius=n*.083, c=[0,0,0];
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+        const a=roundMask(x,y,n,n,radius);
+        if(!a)continue;
+        if(art){
+            const i=4*(Math.floor(y*art.size/n)*art.size+Math.floor(x*art.size/n));
+            for(let k=0;k<3;k++)c[k]=art.rgba[i+k];
+        }else{
+            // Original note tile for providers that omit cover art.
+            const u=(x+.5)/n,v=(y+.5)/n;
+            const beam=v+.18*u, note=(u>.35&&u<.755&&beam>.32&&beam<.423)||
+                (u>.35&&u<.389&&beam>.33&&v<.732)||(u>.716&&u<.755&&beam>.33&&v<.649)||
+                Math.pow((u-.29)/.099,2)+Math.pow((v-.738)/.084,2)<1||
+                Math.pow((u-.656)/.099,2)+Math.pow((v-.651)/.084,2)<1;
+            c[0]=255;c[1]=note?255:76-55*v;c[2]=note?255:99-28*v;
+        }
+        blend(q,left+x,top+y,c,a);
+    }
+}
+function timeline(q,x,y,w,pct){
+    if(!finite(pct))return;
+    const lit=Math.round(w*sat(pct/100));
+    for(let i=0;i<w;i++)for(let j=0;j<6;j++)
+        blend(q,x+i,y+j,WHITE,roundMask(i,j,w,6,3)*(i<lit?.97:.27));
+}
+function musicPanel(host,p,meta,art){
+    const dash=p.view==='dash', tint=art?art.tint:PINK;
+    const q=dash?box(p.pix,756,446,408,128):box(p.pix,816,211,288,375);
+    const title=meta[0]||'Keine Musik', artist=meta[1]||'',pct=meta[0]?meta[2]:null;
+    if(dash){
+        for(let y=0;y<128;y++)for(let x=0;x<408;x++){
+            const opacity=roundMask(x,y,408,128,26);
+            if(!opacity)continue;
+            blend(q,x,y,[11,14,23],.965*opacity);
+            const glow=.30*ease(1-Math.abs(x-48)/288);
+            blend(q,x,y,tint,glow*opacity);
+            if(x<2||y<2||x>=406||y>=126)blend(q,x,y,WHITE,opacity*.12);
+        }
+        album(q,art,14,14,100);
+        const row=(s,y,font,col)=>overlay(q,130,y,258,42,
+            textRaster.drawText(258,42,fit(s,font,253),{font,color:col.concat(255),align:'left'}));
+        row(title,15,'v_title',WHITE);row(artist,57,'v_artist',[218,220,229]);
+        timeline(q,131,101,251,pct);
+    }else{
+        for(let y=0;y<375;y++)for(let x=0;x<288;x++){
+            const f=ease(Math.min(x,287-x)/45)*ease(y/32)*ease((375-y)/60);
+            const glow=.45*ease(1-Math.abs(y-139)/246);
+            blend(q,x,y,tint,f*glow);
+        }
+        album(q,art,42,8,204);
+        label(q,0,225,288,42,fit(title,'v_title',284),'v_title',WHITE);
+        label(q,0,269,288,31,fit(artist,'v_artist',280),'v_artist',[221,222,230]);
+        timeline(q,13,316,262,pct);
+        if(finite(pct)){
+            const times=[meta[3],meta[4]];
+            times.forEach((s,i)=>overlay(q,i?149:13,335,126,20,textRaster.drawText(126,20,s,
+                {font:'v_time',color:DIM.concat(255),align:i?'right':'left'})));
+        }
+    }
+    return q;
+}
+function centre(host,x,p,now,full,parts){
+    const music=p.view!=='g', art=host.g20Art, slide=x.slide;
+    const old=p.card;
+    const overlap=old&&parts.some(t=>{
+        const r=t.rect,a=old.rect;
+        return r.x<a.x+a.w&&r.x+r.w>a.x&&r.y<a.y+a.h&&r.y+r.h>a.y;
     });
-    if(!full&&!overlap&&now-p.centreAt<(music?500:100))return;
+    if(!full&&!slide&&!overlap&&now-p.centreAt<(music?250:100))return;
     p.centreAt=now;
-    let key,data;
+    let data;
     if(music){
-        const title=host._token('mediaTitle'),artist=host._token('mediaArtist');
-        const pct=host._raw('mediaPct');
-        data=[title,artist,finite(pct)?Math.max(0,Math.min(100,Math.round(pct))):null];
+        const value=host._raw('mediaPct');
+        data=[host._token('mediaTitle'),host._token('mediaArtist'),finite(value)?Math.round(value*3)/3:null,
+            host._token('mediaElapsed'),host._token('mediaLeft'),art&&art.revision];
     }else{
         const sign=host._gSigns(null),a=host._raw('gLat'),b=host._raw('gLong');
         const val=(v,k)=>finite(v)?Math.round(v*k*100)/100:null;
         data=[val(a,sign[0]),val(b,sign[1]),host._gRange(null)];
     }
-    key=JSON.stringify(data);
-    if(!full&&key===p.centreKey&&!overlap)return;
-    const q=box(p.pix,rect.x,rect.y,rect.w,rect.h);
-    if(music){
-        const col=[104,195,255];
-        for(let i=0;i<5;i++){
-            const h=[11,25,36,19,13][i];
-            fill(q,119+i*9,55-(h>>1),5,h,col);
-        }
-        label(q,0,96,280,42,fit(data[0]||'Keine Musik','v_title',274),'v_title',WHITE);
-        if(data[0]){
-            label(q,0,148,280,31,fit(data[1],'v_artist',274),'v_artist',DIM);
-            if(data[2]!==null){
-                fill(q,18,204,244,4,[62,71,85]);
-                fill(q,18,204,Math.round(data[2]*2.44),4,col);
+    const key=JSON.stringify(data);
+    if(!full&&!slide&&key===p.centreKey&&!overlap)return;
+    if(!old||p.centreKey!==key){
+        if(music)p.card=musicPanel(host,p,data,art&&art.cover);
+        else{
+            const q=box(p.pix,820,222,280,279);
+            const x=data[0],y=data[1],range=data[2]||1;
+            const valid=x!==null&&y!==null;
+            const scale=valid?98/Math.max(range,Math.hypot(x,y)):0;
+            const dx=x*scale,dy=y*scale;
+            for(let j=-104;j<=104;j++)for(let i=-104;i<=104;i++){
+                const r=Math.sqrt(i*i+j*j);
+                const c=valid&&(i-dx)*(i-dx)+(j-dy)*(j-dy)<49?[118,205,255]:
+                    Math.abs(r-99)<1?[169,185,204]:
+                    Math.abs(r-49)<1||((!i||!j)&&r<99)?[71,89,110]:null;
+                if(c)fill(q,140+i,117+j,1,1,c);
             }
+            label(q,0,234,280,32,valid?Math.hypot(x,y).toFixed(2)+' g':'-- g','s_unit',WHITE);
+            p.card=q;
         }
-    }else{
-        const x=data[0],y=data[1],range=data[2]||1;
-        const valid=x!==null&&y!==null;
-        const scale=valid?98/Math.max(range,Math.hypot(x,y)):0;
-        const dx=x*scale,dy=y*scale;
-        for(let j=-104;j<=104;j++)for(let i=-104;i<=104;i++){
-            const r=Math.sqrt(i*i+j*j);
-            const c=valid&&(i-dx)*(i-dx)+(j-dy)*(j-dy)<49?[118,205,255]:
-                Math.abs(r-99)<1?[169,185,204]:
-                Math.abs(r-49)<1||((!i||!j)&&r<99)?[71,89,110]:null;
-            if(c)fill(q,140+i,117+j,1,1,c);
-        }
-        label(q,0,234,280,32,valid?Math.hypot(x,y).toFixed(2)+' g':'-- g','s_unit',WHITE);
+        p.centreKey=key;
     }
-    parts.push(q);
-    p.centreKey=key;
+    const q=p.card,r=q.rect;
+    if(!slide){parts.push(q);return}
+    const t=advance(slide,now,x.c);
+    if(t>=480){x.slide=null;parts.push(q);return}
+    // Clip the moving page inside its own aperture, leaving both readouts live.
+    const delta=Math.round(r.h*Math.pow(1-t/480,2.4));
+    const page=box(p.pix,r.x,r.y,r.w,r.h);
+    q.buf.copy(page.buf,delta*r.w*4,0,(r.h-delta)*r.w*4);
+    parts.push(page);
 }
 // Swap the backing image on the existing panel. Do not release the KOMBI
 // target, unhost an unchanged phone map, or allocate a second full panel.
@@ -563,10 +637,8 @@ function swap(host,name){
     const w=plan.find(item=>item.id==='g20');
     const nextRect=host._mapHostRect(layout);
     if(!nextRect)return false;
-    const preview=Object.create(host);
-    preview.mapRect=nextRect;
-    const next=load(preview,{w});
-    const oldName=host.activeName;
+    const oldName=host.activeName, previous=plate.g20;
+    const view=host.setting('g20View')||'map', switched=view!==previous.view;
     host.mapRect=nextRect;
     host.activeName=name;
     host.g20View=host.setting('g20View');
@@ -574,125 +646,136 @@ function swap(host,name){
     host.shown=plan;
     host._setNeeds(plan);
     plate.w=w;
-    plate.g20=next;
     host._wazeWant();
     host.mapShown=host.setting('mapUp');
-    if(oldName!==name)pulse(host);
-    else plate.motion=null;
+    const live=(view==='map'||view==='dash')&&host.mapShown;
+    // Keep the clean backing when only the centre page changes.
+    if(oldName===name&&previous.live===live&&previous.map===(view!=='map'||live)&&previous.style===markName(host)){
+        previous.view=view;previous.card=null;previous.centreKey=null;
+        plate.g20=previous;
+    }else plate.g20=load(host,plate);
+    plate.slide=switched&&view!=='map'?{elapsed:0,last:null}:null;
+    pulse(host,false,switched?view:null);
     update(host,plate,Date.now(),true);
     return true;
 }
-// The transition is baked into the live panel, not a separate effect layer.
-// Keep one scratch frame only during the sweep. It always includes the newest
-// speed, gear and scale patches. Last frame restores the exact unlit artwork.
-function pulse(host,lead){
+// The incoming caption moves across the emblem, clear of the camera area,
+// speed and selector. One small patch per frame regardless of gauge geometry.
+function pulse(host,lead,view){
     const x=host.widgets.get('g20');
     if(!x||!x.g20||x.g20.blank)return;
     const mode=host.driveMode;
     const tone=mode==='sport'?SPORT:mode==='eco'?ECO:mode==='comfort'?COMFORT:palette(x.w.asset,false);
-    x.motion={color:tone[1],elapsed:0,last:null,prev:[],frame:null,lead:!!lead};
+    const name=({music:'MUSIK',dash:'DASHBOARD',g:'G-METER',map:'KARTE'})[view]||host._token('mode')||'G20';
+    const color=view==='music'?PINK:tone[1];
+    const font=textRaster.measure(name,'v_title',0)>366?'v_artist':'v_title';
+    const letters=textRaster.drawText(384,42,name,{font,color:WHITE.concat(255),spacing:1,align:'center'});
+    x.motion={name,color,letters,font,elapsed:0,last:null,lead:!!lead,view:!!view};
+    sweepStart(host,x.motion);
+}
+function advance(fx,now,c){
+    if(fx.last!==null)fx.elapsed+=Math.min(c.blocked?28:65,Math.max(0,now-fx.last));
+    fx.last=now;
+    return fx.elapsed;
+}
+function caption(p,fx,t){
+    const q=box(p.pix,756,150,408,p.map?61:79);
+    const duration=fx.view?800:1180;
+    if(t>=duration)return q;
+    const enter=ease(t/(fx.view?240:335)), leave=ease((t-duration+310)/310);
+    const alpha=fx.lead?ease(t/185):1-leave;
+    const offset=Math.round((fx.lead?0:1-enter)*84-65*leave);
+    const half=fx.lead?190*ease(t/185):190*(.34+.66*enter)*(1-.72*leave);
+    const col=fx.color,fg=[0,0,0];
+    for(let y=0;y<q.rect.h;y++){
+        const glow=ease(1-Math.abs(y-52)/48)*ease((61-y)/8);
+        for(let x=0;x<408;x++){
+            const d=Math.abs(x-203.5+(y-30)*.42), edge=ease((half+12-d)/20);
+            const mask=edge*alpha*ease((q.rect.h-y)/7);
+            if(!mask)continue;
+            const light=glow*(.17+.27*ease(d/half))+.52*ease(1-Math.abs(y-56)/2);
+            for(let k=0;k<3;k++)fg[k]=Math.min(255,6+3*k+light*col[k]);
+            blend(q,x,y,fg,mask);
+            if(fx.lead)continue;
+            const u=x-12-offset,v=y-(fx.font==='v_title'?8:13);
+            if(u<0||u>=384||v<0||v>=42)continue;
+            const a=fx.letters[4*(384*v+u)+3];
+            if(a)blend(q,x,y,WHITE,mask*a/255);
+        }
+    }
+    return q;
 }
 function writePatch(dest,item){
     const r=item.rect,line=r.w*4;
     for(let i=0;i<r.h;i++)item.buf.copy(dest,((r.y+i)*W+r.x)*4,i*line,(i+1)*line);
 }
-function light(buf,o,rgb,power,core){
-    if(buf[o+3]<255)return; // camera / map cut-outs and OEM windows
-    const a=power/255;
-    for(let k=0;k<3;k++){
-        const c=buf[o+k];
-        buf[o+k]=c+Math.round((255-c)*a*(rgb[k]+(255-rgb[k])*core));
-    }
-}
-function footLight(base,f,tint){
-    const q=box(base,0,635,W,25);
-    const head=46+1060*(1-(1-f)*(1-f));
-    for(let x=0;x<W;x++){
-        const u=Math.min(x,W-1-x),behind=head-Math.abs(959.5-x);
-        if(behind< -116||behind>470)continue;
-        const ridge=crease(u);
-        const strength=ease((behind+116)/116)*ease(1-behind/470);
-        const white=ease(1-Math.abs(behind)/110);
-        for(let j=0;j<25;j++){
-            const d=Math.abs(635+j-ridge);
-            const power=strength*(.5*ease(1-d/14)+.49*ease(1-d/3));
-            light(q.buf,(j*W+x)*4,tint,power,white);
+// Compare against the renderer client's current image in native Buffer code.
+// At most ten rectangles per swap, never a second retained full-size texture.
+function changedBands(before,after){
+    const out=[];
+    for(let y=0;y<H;y+=66){
+        let first=W,last=0;
+        for(let j=y;j<y+66;j++){
+            const a=j*W*4,b=a+W*4;
+            if(!before.compare(after,a,b,a,b))continue;
+            let l=0,r=W;
+            while(l<first&&!before.compare(after,a+4*l,a+4*l+256,a+4*l,a+4*l+256))l+=64;
+            while(r>last&&!before.compare(after,a+4*r-256,a+4*r,a+4*r-256,a+4*r))r-=64;
+            first=Math.min(first,l);last=Math.max(last,r);
+            if(!first&&last===W)break;
         }
+        if(last>first)out.push(box(after,first,y,last-first,66));
     }
-    return q;
-}
-// Moving blades trace the actual rail coordinates in the selected artwork.
-// They follow the outside contour, clear of the speed/gear numerals. Minimal
-// layouts without a rail get two shorter, mirrored blades at the flanks.
-function readoutAt(g,x,y){
-    return g&&Math.abs(y-g.y)<=g.h/2+55&&Math.abs(x-Math.min(g.x,W-g.x))<=g.w/2+4;
-}
-function railLights(p,base,f,tint){
-    const rail=p.rails.find(r=>r.key==='speed');
-    const start=rail?rail.start:164,end=rail?rail.end:623;
-    const head=end+46-(end-start+220)*(f*(1.54-.54*f));
-    const top=Math.max(start,Math.floor(head-90)),bottom=Math.min(end,Math.ceil(head+190));
-    if(top>=bottom)return [];
-    const path=[];
-    let min=W,max=0;
-    for(let y=top;y<=bottom;y++){
-        const span=rail&&rail.spans[y-start];
-        const outer=span?span[0]:Math.round(98+Math.abs(y-325)*.61);
-        const at=Math.max(50,outer-22);
-        min=Math.min(min,at);
-        max=Math.max(max,at);
-        path.push(at);
-    }
-    const l=Math.max(0,min-107),w=max+69-l,h=path.length;
-    const a=box(base,l,top,w,h),b=box(base,W-l-w,top,w,h);
-    for(let j=0;j<h;j++){
-        const y=top+j,dy=y-head;
-        const glow=ease((dy+90)/90)*ease(1-dy/190);
-        const peak=ease(1-Math.abs(dy)/48);
-        const cap=ease((y-start)/18)*ease((end-y)/20);
-        for(let d=-106;d<=68;d++){
-            const dist=Math.abs(d),x=path[j]+d-l;
-            if(x<0||x>=w)continue;
-            const beam=ease(1-dist/7),facet=ease(1-Math.abs(d+29)/28);
-            const intensity=glow*cap*(.57*ease(1-dist/106)+.28*facet+.42*beam);
-            const white=peak*(.95*beam+.14*facet);
-            const ix=l+x;
-            if(readoutAt(p.a,ix,y)||(p.shift&&readoutAt(p.shift.a,ix,y)))continue;
-            light(a.buf,4*(j*w+x),tint,intensity,white);
-            light(b.buf,4*((j+1)*w-x-1),tint,intensity,white);
-        }
-    }
-    return [a,b];
+    return out;
 }
 function paintFrame(host,x,p,now,full,parts){
     const fx=x.motion;
-    const frame=full?Buffer.from(p.pix):fx&&fx.frame;
-    if(frame)parts.forEach(q=>writePatch(frame,q));
-    let out=frame;
-    if(fx&&frame){
-        // Wait for the first large texture upload. On a slow connection,
-        // never let elapsed wall time alone swallow the animation.
-        // Under sustained back pressure advance with a bounded step, then
-        // restore the last clean image, even if the socket never reports drain.
-        if(fx.last!==null)fx.elapsed+=Math.min(x.c.blocked?35:90,Math.max(0,now-fx.last));
-        fx.last=now;
-        fx.frame=frame;
-        const t=fx.elapsed;
-        if(!full)fx.prev.forEach(r=>parts.push(box(frame,r.x,r.y,r.w,r.h)));
-        const lights=[];
-        if(fx.lead)lights.push(footLight(frame,.67*(1-sat(t/220)),fx.color));
-        else {
-            if(t<560)lights.push(footLight(frame,t/560,fx.color));
-            if(t>=100&&t<1060)lights.push(...railLights(p,frame,(t-100)/960,fx.color));
-        }
-        fx.prev=lights.map(q=>q.rect);
-        if(full){
-            out=Buffer.from(frame);
-            lights.forEach(q=>writePatch(out,q));
-        }else parts.push(...lights);
-        if(t>=1060)x.motion=null;
+    if(fx){
+        const t=advance(fx,now,x.c);
+        parts.push(caption(p,fx,t));
+        if(t>=(fx.view?800:1180))x.motion=null;
     }
-    if(full)host._blit(x,null,out);
-    else if(parts.length)host._blit(x,parts.map(q=>q.rect),Buffer.concat(parts.map(q=>q.buf)));
+    if(full){
+        const out=Buffer.from(p.pix);
+        parts.forEach(q=>writePatch(out,q));
+        const l=x.c.layers&&x.c.layers.get(x.ref);
+        if(!l||!l.have||!l.image||l.image.length!==BYTES||l.whole){
+            host._blit(x,null,out);return;
+        }
+        parts=changedBands(l.image,out);
+    }
+    if(parts.length)host._blit(x,parts.map(q=>q.rect),Buffer.concat(parts.map(q=>q.buf)));
 }
-module.exports={update,viewport,splitLayers,swap,pulse};
+// Key-framed on cluster-render. Restrict the coloured wings to the two
+// shoulders. The central speed/gear, camera, media and OEM strip stay clear.
+const sweep=`precision mediump float;
+varying vec2 v_uv;
+uniform float u_phase;
+uniform vec3 u_tint;
+void main(){
+    float t=u_phase;
+    float y=v_uv.y;
+    float x=abs(2.0*v_uv.x-1.0);
+    float gate=smoothstep(.0,.11,t)*(1.0-smoothstep(.78,1.0,t));
+    float side=smoothstep(.25,.36,x);
+    float clearReadouts=smoothstep(.70,.77,x)+smoothstep(.65,.78,y);
+    float mask=gate*side*min(1.0,clearReadouts)*smoothstep(.01,.13,y);
+    float d=x-(.14+1.23*t)+.39*abs(y-.46);
+    float beam=1.0-smoothstep(.003,.018,abs(d));
+    float wake=smoothstep(-.40,-.02,d)*(1.0-smoothstep(.0,.12,d));
+    float echo=1.0-smoothstep(.001,.008,abs(d+.061));
+    vec3 rgb=mix(u_tint,vec3(1.0),.55*beam);
+    gl_FragColor=vec4(rgb,mask*(.35*beam+.29*wake+.17*echo));
+}`;
+function sweepStart(host,fx){
+    const w=host.widgets.get('g20Wings');
+    if(!w)return;
+    const c=w.c;
+    if(w.anim)c.stop(w.ref,w.anim);
+    w.anim=0;
+    c.uniform(w.ref,'u_phase',[0]);
+    if(!fx||fx.view||fx.lead)return;
+    c.uniform(w.ref,'u_tint',fx.color.map(v=>v/255));
+    w.anim=c.animate(w.ref,{property:'uniform',name:'u_phase',keys:[[0,0],[360,.29],[690,.71],[1030,1]]});
+}
+module.exports={update,viewport,splitLayers,swap,pulse,sweep};
