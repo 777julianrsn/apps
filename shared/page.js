@@ -222,7 +222,7 @@ class Page {
             const p = this.hud.placeInfo();
             return (p.x || p.y ? 'moved' : 'centred') + ' · ' + Math.round(p.scale * 100) + ' %';
         }
-        if (id === 'map') return this.get('mapInTheme') ? 'Waze map · on' : 'Waze map · off';
+        if (id === 'map') return this.get('mapInTheme') ? 'Phone map · on' : 'Phone map · off';
         if (id === 'badge') return badges.text(this.get('badge'), this.get('badgeBMW') === true) || 'none';
         if (id === 'alerts') { const n = WARN_KEYS.filter((k) => this.get(k) > 0).length; return n ? n + ' warning' + (n > 1 ? 's' : '') + ' on' : 'warnings off'; }
         if (id === 'gmeter') return this.optLabel('gRange', this.get('gRange')) + ' · trail ' + this.optLabel('gTrail', this.get('gTrail')).toLowerCase();
@@ -436,21 +436,21 @@ class Page {
         label(cv, CX, 70, 'Navigation map on the cluster');
         let y = 84;
         const w = CW * 0.6;
-        y = this.toggleRow(cv, CX, y, w, 'Show Waze map inside the theme', 'mapInTheme');
+        y = this.toggleRow(cv, CX, y, w, 'Show phone map inside the theme', 'mapInTheme');
         // live state from waze.js: the map showing, waiting, the Waze app busy, Waze on Cluster missing
         const info = this.hud.waze ? this.hud.waze.info() : { text: 'Not available in this app', up: false, ok: false };
-        let text = info.text;
-        if (this.get('mapInTheme') && !this.hud.mapLayout && this.hud.activeName !== 'off') text = 'This theme has no map version (GT3, Sport, M, M view and Vector do)';
+        let text = info.text.replace('Waze map is turned off in the Waze app','Phone map is turned off in Maps on cluster').replace('Waze shows the map','Maps on cluster shows the map').replace('Waze app is open','Maps on cluster is open').replace('the Waze map','the phone map');
+        if (this.get('mapInTheme') && !this.hud.mapLayout && this.hud.activeName !== 'off') text = 'This theme has no map window. Choose a G20 layout.';
         glass(cv, CX, y, w, 46, false);
         cv.circle(CX + 26, y + 23, 7, info.up ? C.live : info.ok ? C.dim : '#e0a340');
         cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
         y += 54;
         note(cv, CX, y + 26, [
-            'On: GT3, Sport, M, M view and Vector open a window in the middle and Waze\'s map shows in it,',
-            'above BMW\'s own map view, so nothing shows twice. When the map goes away the theme fills back in.',
+            'G20: all layouts can show the phone map. Choose M style or 318i on the Badge tab.',
+            'When the map stops, the normal instrument view returns.',
             'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
             'with cluster-render 0.8.2 or newer.',
-            'Turning this off gives Waze its usual place back.',
+            'Choose the navigation app on your phone.',
         ]);
     }
 
@@ -479,11 +479,12 @@ class Page {
         cv.strokeRoundRect(rx, 82, rw, 110, 16, 1, C.line);
         cv.text(shown || 'No badge', rx + rw / 2, 148, shown ? 34 : 22, shown ? '#ffffff' : C.dim, { align: 'center', font: 'bold', literal: true });
         let y = 204;
+        if (this.item('g20Mark')) y = this.pickRow(cv, rx, y, rw, 'G20 badge', 'g20Mark');
         y = this.toggleRow(cv, rx, y, rw, 'BMW lettering', 'badgeBMW');
         glass(cv, rx, y, rw, 56, model === 'none');
         cv.text('No badge', rx + 18, y + 35, 19, C.text, { literal: true });
         cv.target(rx, y, rw, 56, () => this.set('badge', 'none'), 'badge:none', 14);
-        note(cv, rx, y + 92, ['Drawn as text in the theme\'s own font.', 'GT3: top left. Sport and M: bottom centre.']);
+        note(cv, rx, y + 92, ['G20 layouts use the G20 badge setting.', 'Other themes use the model setting.']);
     }
 
     /* ---------- Alerts (both) ---------- */

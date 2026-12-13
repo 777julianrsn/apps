@@ -1,0 +1,28 @@
+{
+  "schemaVersion": 2,
+  "mapLive": true,
+  "name": "G20 ECO PRO INDIVIDUAL Focus",
+  "theme": "sportdash",
+  "widgets": [
+    {
+      "id": "g20",
+      "type": "g20plate",
+      "class": "content",
+      "x": 0,
+      "y": 0,
+      "w": 1920,
+      "h": 646,
+      "z": 1,
+      "own": true,
+      "asset": "g20_ecoindividual_focus",
+      "hole": [
+        416,
+        150,
+        1088,
+        480
+      ],
+      "holeWhen": "mapUp",
+      "holeInset": 0
+    }
+  ]
+}

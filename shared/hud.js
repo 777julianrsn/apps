@@ -299,7 +299,8 @@ const CLAIM_MS = 1000;
 
 const BOOST_SCALE = { factor: 0.01, offset: 0, invalid: 255 }; // see header comment
 // the widget types drawn as pixels (image layers, packed into sheets unless "own": true); the rest are shaders
-const IMAGE_TYPES = { text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
+const G20Plate = require('./g20_plate');
+const IMAGE_TYPES = { g20plate: true, text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
 const STATUS_ASK_MS = 2000;      // after a rebuild: ask cluster-render for its own status text
 // an image layer is "stalled" until its first pixels reach cluster-render, which after a rebuild takes a second or two
 // through the upload budget: normal. Only one still stalled this long is logged as a problem (and its recovery)
@@ -1015,6 +1016,7 @@ class HudApp {
         const clamp = (v, hi) => Math.max(0, Math.min(hi, Math.round(v)));
         r.src_x = clamp(r.x + r.w / 2 - MAP_SLOT[0] - r.src_w / 2, MAP_SLOT[2] - r.src_w);
         r.src_y = clamp(r.y + r.h / 2 - MAP_SLOT[1] - r.src_h / 2, MAP_SLOT[3] - r.src_h);
+        if (w.type === 'g20plate') return G20Plate.viewport(r);
         return r;
     }
 
@@ -1209,6 +1211,11 @@ class HudApp {
         }
         if (this.setting('byMode') === true && this.driveMode && MODE_KEY[this.driveMode]) {
             const v = this.setting(MODE_KEY[this.driveMode]);
+            if (this.driveMode === 'sport' && this.driveVariant === 'plus' && /^g20_sport_/.test(v)) return v.replace(/^g20_sport_/, 'g20_plus_');
+            if (this.driveVariant === 'individual') {
+                if (this.driveMode === 'sport' && /^g20_sport_/.test(v)) return v.replace(/^g20_sport_/, 'g20_sportindividual_');
+                if (this.driveMode === 'eco' && /^g20_eco_/.test(v)) return v.replace(/^g20_eco_/, 'g20_ecoindividual_');
+            }
             if (v) return v;
         }
         return this.setting('hudLayout');
@@ -2638,6 +2645,8 @@ class HudApp {
      */
     _mapLive() {
         this.mapShown = this.setting('mapUp');
+        const g20 = this.widgets.get('g20');
+        if (g20 && g20.w.type === 'g20plate') { G20Plate.update(this, g20, Date.now(), true); this._status(); return; }
         this.widgets.forEach((x) => { if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w)); });
         this._status();
     }
@@ -2690,6 +2699,7 @@ class HudApp {
     }
 
     _update(x, now, force) {
+        if (x.w.type === 'g20plate') return G20Plate.update(this, x, now, force);
         const w = x.w;
         if (w.type === 'atext') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
