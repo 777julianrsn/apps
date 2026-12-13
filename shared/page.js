@@ -237,7 +237,7 @@ class Page {
         else this.lookCards(cv, bottom);
     }
 
-    /** Cluster: the theme showing now, the drive modes beside it; every theme below in two rows. */
+    /** Cluster: the theme showing now, the drive modes beside it; four preview cards per page. */
     lookHero(cv, bottom) {
         const shown = this.shownName();
         label(cv, CX, 70, 'Now showing');
@@ -253,19 +253,85 @@ class Page {
             const now = this.nowKey(), modes = this.modes(), cw = (rw - 12 * (modes.length - 1)) / modes.length, five = modes.length > 3;
             modes.forEach((m, i) => this.modeCell(cv, rx + i * (cw + 12), y, cw, m[1] + (m[0] === now && !five ? '  ·  now' : ''), m[0], five && m[0] === now));
         } else this.pickRow(cv, rx, y, rw, 'Theme', 'hudLayout', (v) => this.layoutName(v), 52);
-        // the gallery, two rows: a tap shows that theme (in the drive mode the car is in, when it changes with it)
-        const looks = this.looks(), cols = Math.max(5, Math.ceil(looks.length / 2)), gap = 12, gy = py + ph + 16;
-        const gw = (CW - gap * (cols - 1)) / cols, gh = (bottom - gy - 4 - gap) / 2;
-        looks.forEach((v, i) => {
-            const x = CX + (i % cols) * (gw + gap), yy = gy + Math.floor(i / cols) * (gh + gap), sel = v === shown;
-            glass(cv, x, yy, gw, gh, sel);
-            const ih = Math.min(gh - 34, (gw - 16) * 0.375), iw = ih / 0.375;
-            this.picture(cv, v, 'small', x + (gw - iw) / 2, yy + 8, iw, ih);
-            cv.text(this.layoutName(v), x + 12, yy + gh - 10, 16, '#ffffff', { font: 'bold', literal: true });
-            cv.text(this.tag(v), x + gw - 12, yy + gh - 10, 13, C.dim, { align: 'right', literal: true });
-            cv.target(x, yy, gw, gh, () => this.chooseLayout(this.lookKey(), v), 'look:' + v, 16);
+        // Four readable preview cards per page. Opening the gallery never changes the active theme.
+        const looks = this.themeOrder(this.looks(), v => v), limit = 4;
+        const pages = Math.ceil(looks.length / limit);
+        if (!pages) return;
+        if (typeof this.galleryPage !== 'number') this.galleryPage = 0;
+        const page = this.galleryPage = Math.max(0, Math.min(this.galleryPage, pages - 1));
+        const gy = py + ph + 20, gh = Math.min(196, bottom - gy - 8), arrow = 60, gap = 12;
+        const gw = (CW - 2*arrow - (limit+1)*gap)/limit;
+        const scroll = (x, step) => {
+            glass(cv, x, gy, arrow, gh, false);
+            const ax = x + arrow/2, ay = gy + gh/2 - 9;
+            cv.line(ax-step*6, ay-11, ax+step*6, ay, 3, C.blueHi);
+            cv.line(ax+step*6, ay, ax-step*6, ay+11, 3, C.blueHi);
+            cv.text((page+1)+'/'+pages, ax, ay+43, 14, C.dim, { align:'center',literal:true });
+            cv.target(x,gy,arrow,gh,()=>{this.galleryPage=(page+step+pages)%pages;this.kick();},step>0?'gallery:next':'gallery:prev',14);
+        };
+        scroll(CX,-1);scroll(CR-arrow,1);
+        looks.slice(page*limit,(page+1)*limit).forEach((v,i)=>{
+            const x=CX+arrow+gap+i*(gw+gap), sel=v===shown;
+            glass(cv,x,gy,gw,gh,sel);
+            const iw=Math.min(gw-20,(gh-58)/.375), ih=iw*.375;
+            this.picture(cv,v,'small',x+(gw-iw)/2,gy+11,iw,ih);
+            const title=this.layoutName(v), opt={font:'bold',align:'center',literal:true};
+            let size=17;
+            while (size>12 && cv.textWidth && cv.textWidth(title,size,opt)>gw-20) size--;
+            cv.text(title,x+gw/2,gy+ih+42,size,sel?'#ffffff':C.text,opt);
+            cv.target(x,gy,gw,gh,()=>this.chooseLayout(this.lookKey(),v),'look:'+v,16);
         });
     }
+
+    themeOrder(list,key) {
+        const first=['off','g20_m_fi','g20_comfort_drive','g20_sport_drive','g20_eco_drive','g20_plus_drive'];
+        const priority = name => {
+            const n = first.indexOf(name);
+            return n >= 0 ? n : (String(name).indexOf('g20_') === 0 ? 6 : 7);
+        };
+        return list.map((o,i)=>({o,i,r:priority(key(o))})).sort((a,b)=>a.r-b.r||a.i-b.i).map(a=>a.o);
+    }
+
+    pagedPicker(cv,bottom,p,options) {
+        const items=LOOK_KEYS.indexOf(p.key)>=0 ? this.themeOrder(options,o=>o[0]) : options;
+        const cols=2, rows=6, limit=cols*rows, pages=Math.ceil(items.length/limit);
+        const value=this.get(p.key);
+        if (typeof p.page!=='number') p.page=Math.floor(Math.max(0,items.findIndex(o=>o[0]===value))/limit);
+        const page=p.page=Math.max(0,Math.min(p.page,pages-1));
+        const w=1170,x=(W-w)/2,y=52,h=Math.min(450,bottom-y-8),gap=16, cell=(w-3*gap)/2, pitch=(h-82)/rows;
+        cv.card(x,y,w,h,18,[[0,'#18233a'],[1,'#0c111b']]);
+        cv.strokeRoundRect(x,y,w,h,18,1,A(C.blueHi,.3));
+        cv.text(p.title,x+26,y+43,22,C.text,{font:'bold',literal:true});
+        const action=(dx,width,label,id,cb)=>{
+            const pos=x+w+dx;
+            cv.roundRect(pos,y+11,width,46,12,'#233c60');
+            cv.text(label,pos+width/2,y+41,18,C.text,{align:'center',literal:true,font:'bold'});
+            cv.target(pos,y+11,width,46,cb,'picker:'+id,12);
+        };
+        const move=n=>{p.page=(page+n+pages)%pages;this.kick()};
+        const close=()=>{this.picker=null;this.kick()};
+        action(-500,110,'Previous','prev',()=>move(-1));
+        cv.text((page+1)+' / '+pages,x+w-331,y+42,19,C.blueHi,{align:'center',literal:true,font:'bold'});
+        action(-270,110,'Next','next',()=>move(1));
+        action(-134,116,'Close','close',close);
+        items.slice(page*limit,(page+1)*limit).forEach((o,i)=>{
+            const rx=x+gap+(i%cols)*(cell+gap),ry=y+70+Math.floor(i/cols)*pitch,rh=pitch-7,sel=o[0]===value;
+            cv.roundRect(rx,ry,cell,rh,11,sel?A(C.blue,.45):'#ffffff0c');
+            const title=p.fmt?p.fmt(o[0]):o[1]!==null?o[1]:fmtInt(o[0])+' rpm';
+            const opt={font:sel?'bold':'label',literal:true};
+            let size=19;
+            while(size>13 && cv.textWidth && cv.textWidth(title,size,opt)>cell-70)size--;
+            cv.text(title,rx+18,ry+rh/2+7,size,sel?'#ffffff':C.text,opt);
+            if(sel)check(cv,rx+cell-28,ry+rh/2,'#ffffff');
+            cv.target(rx,ry,cell,rh,()=>{
+                this.picker=null;
+                if(LOOK_KEYS.indexOf(p.key)>=0)this.chooseLayout(p.key,o[0]);else this.set(p.key,o[0]);
+            },'pick:'+p.key+':'+o[0],11);
+        });
+        cv.target(0,36,x,bottom-36,close,'pick:outside-left');
+        cv.target(x+w,36,W-x-w,bottom-36,close,'pick:outside-right');
+    }
+
 
     /** A drive mode's theme as a small two-line cell (name over value), a tap opens the list. */
     modeCell(cv, x, y, w, name, key, lit) {
@@ -703,6 +769,7 @@ class Page {
     drawPicker(cv, bottom) {
         const p = this.picker, s = this.item(p.key), opts = s.type === 'number' ? (s.steps || []).map((v) => [v, null]) : s.options || [];
         cv.fillRect(0, 36, W, bottom + 20, '#000000b0');
+        if (opts.length > 6) return this.pagedPicker(cv,bottom,p,opts);
         const w = 620, rh = 58, h = 76 + opts.length * rh, x = (W - w) / 2, y = Math.max(52, (bottom + 44 - h) / 2);
         cv.card(x, y, w, h, 18, [[0, '#18233a'], [1, '#0c111b']]);
         cv.strokeRoundRect(x, y, w, h, 18, 1, A(C.blueHi, 0.3));
