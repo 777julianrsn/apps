@@ -502,6 +502,7 @@ class Page {
         label(cv, CX, 70, 'Navigation map on the cluster');
         let y = 84;
         const w = CW * 0.6;
+        if (this.item('g20View')) y = this.chipRow(cv, CX, y, CW, 'G20 Ansicht', 'g20View');
         y = this.toggleRow(cv, CX, y, w, 'Show phone map inside the theme', 'mapInTheme');
         // live state from waze.js: the map showing, waiting, the Waze app busy, Waze on Cluster missing
         const info = this.hud.waze ? this.hud.waze.info() : { text: 'Not available in this app', up: false, ok: false };
@@ -512,8 +513,8 @@ class Page {
         cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
         y += 54;
         note(cv, CX, y + 26, [
-            'G20: all layouts can show the phone map. Choose M style or 318i on the Badge tab.',
-            'When the map stops, the normal instrument view returns.',
+            'G20: Karte, Musik und G-Meter lassen sich hier umschalten.',
+            'BMW BC gibt das Kombiinstrument für die BC-Taste frei. Karte aktiviert das G20-Design wieder.',
             'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
             'with cluster-render 0.8.2 or newer.',
             'Choose the navigation app on your phone.',

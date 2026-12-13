@@ -2,9 +2,10 @@
 // G20 developer prototype, straight RGBA. No Canvas, browser or external library on the target.
 const zlib = require('zlib');
 const source = require('./hud_data');
-const W = 1920, PLATE_H = 646, H = 720, BYTES = W * H * 4;
+const W = 1920, PLATE_H = 646, H = 660, BYTES = W * H * 4;
 const PLATE_BYTES = W * PLATE_H * 4;
 const textRaster = require('./hud_text');
+const paintIcon = require('./icons').paintIcon;
 const finite = v => typeof v === 'number' && isFinite(v);
 function unpack(s, len) {
     const b = zlib.inflateSync(Buffer.from(s, 'base64'));
@@ -68,14 +69,14 @@ function load(host, x) {
         w.w !== W || w.h !== H || w.x !== 0 || w.y !== 0 || w.own !== true) throw Error('G20 invalid geometry');
     const spec = source.json('g20/' + w.asset + '.json');
     if (spec.id !== w.asset) throw Error('G20 plate unavailable');
-    const map = !!(w.hole && host.setting('mapUp') === true);
+    const view=host.setting('g20View')||'map';
+    const custom=view==='music'||view==='g';
+    const map=custom||!!(w.hole && host.setting('mapUp')===true);
     const pix = Buffer.alloc(BYTES);
     unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
-    // The label in the old art was the selected design, not the live drive mode.
-    // Remove it using the neighbouring background on each row; the live mode is
-    // shown in the lower strip only when the vehicle supplies it.
+    // The original artwork includes a static mode caption. Always clear it, even in OEM mode.
     if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
-    if (map) {
+    if (map && !custom) {
         const r = host.mapRect;
         if (!r || r.x < 0 || r.y < 0 || r.x+r.w > W || r.y+r.h > PLATE_H) throw Error('G20 map geometry');
         if([r.x,r.y,r.w,r.h].join(',')!==spec.plan.hole.join(','))throw Error('G20 map mismatch');
@@ -100,7 +101,7 @@ function load(host, x) {
         }
         shift={pix,a:g,glyphs:atlas,showDNumber:spec.showDNumber};
     }
-    return { pix, a, map, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
+    return { pix, a, map, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
 }
 function pos(axis, v) {
     if (!finite(v) || v < 0) return null;
@@ -117,10 +118,6 @@ function box(base, x, y, w, h) {
     }
     return {rect:{x,y,w,h},buf};
 }
-// These are restricted to the known readout areas, not a full opaque panel.
-// Preserve the upper telltales, camera opening, centre OEM information area,
-// seat-belt warning window (x587..626) and the original gear window (x1380..1460).
-// If a replacement has no real data, leave the corresponding OEM pixels clear.
 function eraseDesignMode(pix) {
     const l=826,r=1094;
     for(let y=600;y<637;y++){
@@ -131,76 +128,172 @@ function eraseDesignMode(pix) {
         }
     }
 }
-function solid(part, x, y, w, h, color) {
-    const b=part.buf,pitch=part.rect.w;
-    for(let j=y;j<y+h;j++)for(let i=x;i<x+w;i++){
-        const o=4*(j*pitch+i);b[o]=color[0];b[o+1]=color[1];b[o+2]=color[2];b[o+3]=255;
-    }
+// Logical 1920x720 layout, four non-overlapping physical images. Never place
+// a layer over BMW's gear slot (1380..1459), belt, or lower centre message.
+const STRIPS = [
+    {id:'g20Left', x:0, w:570},
+    {id:'g20Mode', x:1120, w:260},
+    {id:'g20Right',x:1460, w:460}
+];
+function splitLayers(shown,host){
+    const i=shown.findIndex(w=>w.type==='g20plate' && w.id==='g20');
+    if(i<0)return;
+    const plate=shown[i];
+    if(plate.w!==W || plate.h!==720 || plate.x!==0 || plate.y!==0)throw Error('G20 panel geometry');
+    const strips=host.setting('g20NativeStrip')===true ? [] : STRIPS.map(s=>Object.assign({
+        type:'g20strip',own:true,y:H,h:720-H,class:plate.class,z:plate.z,conn:plate.conn
+    },s));
+    // The plate paints the strip images. Create their handles first.
+    shown.splice(i,1,...strips,Object.assign({},plate,{h:H}),
+        {id:'g20Sweep',type:'g20sweep',class:'content',z:plate.z+1,x:80,y:150,w:1760,h:490,own:true});
+
 }
-function label(part,x,y,w,h,s,font,color) {
-    const m=textRaster.drawText(w,h,s,{font,color,align:'center'});
-    for(let j=0;j<h;j++)for(let i=0;i<w;i++){
-        const q=4*(j*w+i),a=m[q+3];if(!a)continue;
-        const o=4*((j+y)*part.rect.w+i+x);
-        for(let k=0;k<3;k++)part.buf[o+k]=Math.round((part.buf[o+k]*(255-a)+m[q+k]*a)/255);
-        part.buf[o+3]=255;
-    }
-}
-const BLACK=[0,0,0,255], WHITE=[244,247,252,255], DIM=[158,173,194,255], TRACK=[43,50,62,255];
-function column(part,x,w,title,value,color) {
-    label(part,x,3,w,27,title,'head',DIM);
-    label(part,x,24,w,36,value,'unit',color||WHITE);
+function clearStrips(host){
+    STRIPS.forEach(s=>{
+        const widget=host.widgets.get(s.id);
+        if(widget)host._blit(widget,null,Buffer.alloc(s.w*(720-H)*4));
+    });
 }
 function readouts(host,d,now){
-    const enabled=host.setting('keepStrip')!==true&&!d.demo;
-    if(!enabled)return {enabled:false};
-    const pct=finite(host.fuelObd)&&finite(host.fuelObdAt)&&now-host.fuelObdAt>=0&&now-host.fuelObdAt<60000&&host.fuelObd>=0&&host.fuelObd<=100?Math.round(host.fuelObd):null;
-    const litres=finite(host.fuelL)&&host.fuelL>=0&&host.fuelL<255?Math.round(host.fuelL):null;
-    const range=finite(host.rangeKm)&&host.rangeKm>=0&&host.rangeKm<4095?Math.round(host.rangeKm):null;
-    const ambient=finite(host.ambient)&&host.ambient>=-60&&host.ambient<=70?host.ambient:null;
-    const oil=finite(d.oil)&&d.oil>=-48&&d.oil<=200?d.oil:null;
-    const temp=typeof host._us==='function'&&host._us('temp')?'F':'C';
-    const fmt=(n,dec)=>n===null?null:(temp==='F'?n*9/5+32:n).toFixed(dec)+'°'+temp;
-    const time=typeof host._token==='function'?host._token('time'):'';
-    const ampm=typeof host._token==='function'?host._token('ampm'):'';
-    const mode=typeof host._token==='function'?host._token('mode'):'';
-    const actualMode=/^(ADAPTIVE|COMFORT|ECO PRO( INDIVIDUAL)?|SPORT( PLUS| INDIVIDUAL)?)$/.test(mode)?mode:'';
-    return {enabled:true,pct,litres,range,ambient:fmt(ambient,1),oil:fmt(oil,0),time:/^\d{1,2}:\d{2}$/.test(time)?time+(ampm?' '+ampm:'' ):'',mode:actualMode};
+    if(host.setting('g20NativeStrip')===true || d.demo)return {enabled:false};
+    const valid=(v,min,max)=>finite(v)&&v>=min&&v<=max;
+    const pct=valid(host.fuelObd,0,100)&&finite(host.fuelObdAt)&&host.fuelObdAt>0&&
+        now>=host.fuelObdAt&&now-host.fuelObdAt<60000 ? host.fuelObd : null;
+    // Do not turn the generic X3 tank capacity into a G20 fuel percentage.
+    const litres=valid(host.fuelL,0,100)?Math.round(host.fuelL):null;
+    const range=valid(host.rangeKm,0,4094)?Math.round(host.rangeKm):null;
+    const ambient=valid(host.ambient,-60,70)?host.ambient:null;
+    const oil=valid(d.oil,-48,200)?Math.round(d.oil):null;
+    const fahrenheit=!!(host._us&&host._us('temp'));
+    const token=k=>host._token?host._token(k):'';
+    const time=token('time'),ampm=token('ampm'),mode=token('mode');
+    const clock=/^([01]?\d|2[0-3]):[0-5]\d$/.test(time)?time:'';
+    const actual=/^(ADAPTIVE|COMFORT|ECO PRO( INDIVIDUAL)?|SPORT( PLUS| INDIVIDUAL)?)$/.test(mode)?mode:'';
+    const warn=host.setting('warnOil');
+    return {enabled:true,pct,litres,range,ambient,oil,fahrenheit,clock,
+        ampm:/^(AM|PM)$/.test(ampm)?ampm:'',mode:actual,hot:oil!==null&&finite(warn)&&warn>0&&oil>=warn};
 }
-function readoutParts(p,r){
-    // The first 14 rows close the gap between the old 646px plate and the OEM strip.
-    // The middle strip and OEM gear / belt regions remain transparent below row 660.
-    const bridge=box(p.pix,0,PLATE_H,W,14);
-    if(r.enabled)solid(bridge,0,0,W,14,BLACK);
-    const left=box(p.pix,0,660,570,60),right=box(p.pix,1460,660,460,60),mode=box(p.pix,1120,660,260,60);
-    // Draw only with trustworthy replacements for the underlying readouts.
-    const haveLeft=r.enabled&&r.range!==null&&!!r.time;
-    const haveRight=r.enabled&&r.ambient!==null;
-    const haveFuel=haveLeft&&(r.pct!==null||r.litres!==null);
-    const haveOil=haveRight&&r.oil!==null;
-    const edgeL=box(p.pix,0,385,56,199),edgeR=box(p.pix,W-56,385,56,199);
-    if(haveFuel)solid(edgeL,0,0,56,199,BLACK);
-    if(haveOil)solid(edgeR,0,0,56,199,BLACK);
-    if(haveLeft){
-        solid(left,0,0,570,60,BLACK);
-        column(left,35,155,'TANK',r.pct!==null?r.pct+'%':r.litres!==null?r.litres+' L':'--',r.pct!==null&&r.pct<=12?[255,111,85,255]:WHITE);
-        column(left,195,160,'RANGE',r.range+' KM');
-        column(left,360,195,'TIME',r.time);
+const WHITE=[245,247,250],DIM=[185,195,206],BLACK=[0,0,0],AMBER=[255,168,58],RED=[255,65,58];
+function fill(part,x,y,w,h,color){
+    const pitch=part.rect.w,b=part.buf;
+    const rgba=(0xff000000|(color[2]<<16)|(color[1]<<8)|color[0])>>>0;
+    for(let j=y;j<y+h;j++){
+        let o=4*(pitch*j+x);
+        for(let i=0;i<w;i++,o+=4)b.writeUInt32LE(rgba,o);
     }
-    if(haveRight){
-        solid(right,0,0,460,60,BLACK);
-        column(right,10,205,'OUTSIDE',r.ambient);
-        column(right,225,205,'OIL',r.oil===null?'--':r.oil);
+}
+function overlay(part,x,y,w,h,src){
+    const b=part.buf;
+    for(let j=0;j<h;j++)for(let i=0;i<w;i++){
+        const s=4*(j*w+i),alpha=src[s+3];
+        if(!alpha)continue;
+        const o=4*((y+j)*part.rect.w+x+i);
+        for(let k=0;k<3;k++)b[o+k]=Math.round((b[o+k]*(255-alpha)+src[s+k]*alpha)/255);
+        b[o+3]=255;
     }
-    if(r.enabled&&r.mode){
-        solid(mode,0,0,260,60,BLACK);
-        const a=r.mode.split(' ');
-        if(r.mode.length>13){
-            label(mode,0,4,260,27,a.slice(0,-1).join(' '),'head',DIM);
-            label(mode,0,28,260,27,a[a.length-1],'head',WHITE);
-        }else label(mode,0,13,260,37,r.mode,'unit',WHITE);
+}
+function label(part,x,y,w,h,s,font,color){
+    overlay(part,x,y,w,h,textRaster.drawText(w,h,s,{font,color:color.concat(255),align:'center'}));
+}
+function icon(part,x,y,type,color){
+    overlay(part,x,y,34,34,paintIcon(type,34,34,color));
+}
+// Slanted, lightly bevelled tracks. Oil uses the same 50..150 C span as Sport.
+function track(part,x,y,w,t,oil,low){
+    const n=Math.round(Math.max(0,Math.min(1,t))*(w-1));
+    for(let j=0;j<10;j++){
+        const left=x+Math.round((oil?1:-1)*(j-4)*0.82);
+        for(let i=0;i<w;i++){
+            const u=i/w,sep=i<4||i>=w-4||(!oil&&Math.abs(i-w/2)<3);
+            let col;
+            if(sep)col=DIM;
+            else if(oil){
+                const cold=Math.max(0,1-u*2.7),hot=Math.max(0,(u-.62)/.38);
+                col=Math.abs(i-n)<5?WHITE:[42+207*hot,48+107*cold-14*hot,59+180*cold-18*hot];
+            }else col=i<n?(low?AMBER:WHITE):[54,61,73];
+            const o=4*((y+j)*part.rect.w+left+i),light=j===0?1.13:1-j*.024;
+            for(let k=0;k<3;k++)part.buf[o+k]=Math.min(255,Math.round(col[k]*light));
+            part.buf[o+3]=255;
+        }
     }
-    return [bridge,left,right,mode,edgeL,edgeR];
+}
+function strip(w){
+    return {rect:{w,h:60},buf:Buffer.alloc(w*60*4)};
+}
+function leftSide(r,bridge){
+    const q=strip(570),fuel=r.pct!==null||r.litres!==null;
+    const low=r.pct!==null&&r.pct<=12;
+    // Do not discard the clock, range or fuel reading when a different signal is absent.
+    if(r.range!==null){
+        fill(q,0,0,316,60,BLACK);
+        icon(q,15,13,'fuel',low?AMBER:WHITE);
+        const v=String(r.range),width=textRaster.measure(v,'m_mid',0);
+        const start=166-Math.round((width+41)/2);
+        label(q,start,1,width+2,30,v,'m_mid',WHITE);
+        label(q,start+width+4,4,43,32,'km','m_tiny',DIM);
+        if(r.pct!==null){
+            label(q,48,33,23,26,'0','m_label',DIM);
+            track(q,80,40,180,r.pct/100,false,low);
+            label(q,268,33,23,26,'1','m_label',DIM);
+        }else if(fuel)label(q,60,32,214,27,r.litres+' L','head',WHITE);
+    }else if(fuel){
+        // No validated range. Leave the BMW range visible below the plate.
+        if(r.pct!==null)track(bridge,80,2,180,r.pct/100,false,low);
+    }
+    if(r.clock){
+        fill(q,316,0,254,60,BLACK);
+        label(q,r.ampm?327:345,15,168,30,r.clock,'m_mid',WHITE);
+        if(r.ampm)label(q,486,21,52,24,r.ampm,'m_label',DIM);
+    }
+    return q;
+}
+function rightSide(r){
+    const q=strip(460),unit=r.fahrenheit?'°F':'°C';
+    const degrees=v=>r.fahrenheit?v*9/5+32:v;
+    if(r.ambient!==null){
+        fill(q,0,0,202,60,BLACK);
+        const value=degrees(r.ambient),s=(value>0?'+':'')+value.toFixed(1);
+        const width=textRaster.measure(s,'m_mid',0),start=99-Math.round((width+34)/2);
+        label(q,start,15,width+2,30,s,'m_mid',WHITE);
+        label(q,start+width+2,18,40,32,unit,'m_tiny',WHITE);
+    }
+    if(r.oil!==null){
+        fill(q,202,0,258,60,BLACK);
+        const color=r.hot?RED:WHITE;
+        label(q,211,0,182,32,Math.round(degrees(r.oil))+unit,'s_unit',color);
+        track(q,212,40,180,(r.oil-50)/100,true,false);
+        icon(q,410,13,'oilcan',color);
+    }
+    return q;
+}
+function updateReadouts(host,p,r,parts){
+    const left=host.widgets.get('g20Left'),right=host.widgets.get('g20Right'),mode=host.widgets.get('g20Mode');
+    const bridge=box(p.pix,0,PLATE_H,W,H-PLATE_H);
+    const edgeL=box(p.pix,0,385,56,209),edgeR=box(p.pix,W-56,385,56,209);
+    const caption=box(p.pix,818,600,284,38);
+    if(!r.enabled)clearStrips(host);
+    else{
+        fill(bridge,0,0,W,H-PLATE_H,BLACK);
+        if(left){
+            const q=leftSide(r,bridge);
+            host._blit(left,null,q.buf);
+            if(r.pct!==null||(r.range!==null&&r.litres!==null))fill(edgeL,0,0,56,209,BLACK);
+        }
+        if(right){
+            host._blit(right,null,rightSide(r).buf);
+            if(r.oil!==null)fill(edgeR,0,0,56,209,BLACK);
+        }
+        if(mode){
+            const q=strip(260);
+            if(r.mode){
+                const col=/^SPORT/.test(r.mode)?[255,102,72]:/^ECO/.test(r.mode)?[91,208,239]:WHITE;
+                label(caption,0,4,284,30,r.mode,'s_unit',col);
+                fill(q,0,0,260,60,BLACK);
+            }
+            host._blit(mode,null,q.buf);
+        }
+    }
+    parts.push(bridge,edgeL,edgeR,caption);
 }
 function stageString(d,host,showDNumber){
     // No inference from rpm, driving mode or speed. The OEM status line stays visible.
@@ -258,11 +351,18 @@ function movement(p, rail, from, to) {
 function update(host,x,now,force) {
     if(!force && now-x.lastPaint<33)return;
     x.lastPaint=now;
-    if(x.g20&&(x.g20.map!==!!(x.w.hole&&host.setting('mapUp')===true)||x.g20.style!==markName(host)))x.g20=null;
+    const view=host.setting('g20View')||'map';
+    const wide=view==='music'||view==='g'||!!(x.w.hole&&host.setting('mapUp')===true);
+    if(x.g20&&(x.g20.view!==view||x.g20.map!==wide||x.g20.style!==markName(host)))x.g20=null;
     const p=x.g20||(x.g20=load(host,x)),d=host.car.data();
     const speed=d&&d.speed;
     if(host.setting('units')!=='metric'||!finite(speed)||speed<0||speed>399){
-        if(!p.blank||force)host._blit(x,null,Buffer.alloc(BYTES));
+        if(!p.blank||force){
+            host._blit(x,null,Buffer.alloc(BYTES));
+            clearStrips(host);
+            const fx=host.widgets.get('g20Sweep');
+            if(fx&&fx.start){fx.start=0;animate(fx,now,true);}
+        }
         p.blank=true;p.started=false;p.value=null;p.last=[];p.readoutKey=null;return;
     }
     p.blank=false;
@@ -295,14 +395,16 @@ function update(host,x,now,force) {
         if(full||text!==p.letter||overlaps)parts.push(number(p.shift,text));
         p.letter=text;
     }
-    if(full||now-p.readoutAt>=250){
+    if(full||now-p.readoutAt>=250||now<p.readoutAt||p.demo!==!!d.demo){
+        p.demo=!!d.demo;
         p.readoutAt=now;
         const rd=readouts(host,d,now),key=JSON.stringify(rd);
         if(full||key!==p.readoutKey){
             p.readoutKey=key;
-            readoutParts(p,rd).forEach(part=>parts.push(part));
+            updateReadouts(host,p,rd,parts);
         }
     }
+    if(p.view==='music'||p.view==='g')centre(host,p,now,full,parts);
     if(full){
         const composite=Buffer.from(p.pix);
         parts.forEach(item=>{
@@ -313,5 +415,138 @@ function update(host,x,now,force) {
     }else if(parts.length)host._blit(x,parts.map(item=>item.rect),Buffer.concat(parts.map(item=>item.buf)));
     p.started=true;
 }
-module.exports={update,viewport};
-
+// The map geometry moves speed and gear aside, including on Focus layouts.
+// The middle rectangle sits between their two widest glyph boxes.
+function fit(text,font,w){
+    const glyphs=textRaster.loadFont(font).metrics.glyphs;
+    let s=String(text||'').replace(/ß/g,'ss').normalize('NFD').replace(/[\u0300-\u036f]/g,'').slice(0,100)
+        .split('').filter(c=>glyphs[c]).join('').trim();
+    if(textRaster.measure(s,font,0)<=w)return s;
+    while(s.length&&textRaster.measure(s+'...',font,0)>w)s=s.slice(0,-1);
+    return s+'...';
+}
+function centre(host,p,now,full,parts){
+    const music=p.view==='music',rect={x:820,y:222,w:280,h:279};
+    const overlap=parts.some(t=>{
+        const r=t.rect;
+        return r.x<1100&&r.x+r.w>820&&r.y<501&&r.y+r.h>222;
+    });
+    if(!full&&!overlap&&now-p.centreAt<(music?500:100))return;
+    p.centreAt=now;
+    let key,data;
+    if(music){
+        const title=host._token('mediaTitle'),artist=host._token('mediaArtist');
+        const pct=host._raw('mediaPct');
+        data=[title,artist,finite(pct)?Math.max(0,Math.min(100,Math.round(pct))):null];
+    }else{
+        const sign=host._gSigns(null),a=host._raw('gLat'),b=host._raw('gLong');
+        const val=(v,k)=>finite(v)?Math.round(v*k*100)/100:null;
+        data=[val(a,sign[0]),val(b,sign[1]),host._gRange(null)];
+    }
+    key=JSON.stringify(data);
+    if(!full&&key===p.centreKey&&!overlap)return;
+    const q=box(p.pix,rect.x,rect.y,rect.w,rect.h);
+    if(music){
+        const col=[104,195,255];
+        for(let i=0;i<5;i++){
+            const h=[11,25,36,19,13][i];
+            fill(q,119+i*9,55-(h>>1),5,h,col);
+        }
+        label(q,0,96,280,42,fit(data[0]||'Keine Musik','v_title',274),'v_title',WHITE);
+        if(data[0]){
+            label(q,0,148,280,31,fit(data[1],'v_artist',274),'v_artist',DIM);
+            if(data[2]!==null){
+                fill(q,18,204,244,4,[62,71,85]);
+                fill(q,18,204,Math.round(data[2]*2.44),4,col);
+            }
+        }
+    }else{
+        const x=data[0],y=data[1],range=data[2]||1;
+        const valid=x!==null&&y!==null;
+        const scale=valid?98/Math.max(range,Math.hypot(x,y)):0;
+        const dx=x*scale,dy=y*scale;
+        for(let j=-104;j<=104;j++)for(let i=-104;i<=104;i++){
+            const r=Math.sqrt(i*i+j*j);
+            const c=valid&&(i-dx)*(i-dx)+(j-dy)*(j-dy)<49?[118,205,255]:
+                Math.abs(r-99)<1?[169,185,204]:
+                Math.abs(r-49)<1||((!i||!j)&&r<99)?[71,89,110]:null;
+            if(c)fill(q,140+i,117+j,1,1,c);
+        }
+        label(q,0,234,280,32,valid?Math.hypot(x,y).toFixed(2)+' g':'-- g','s_unit',WHITE);
+    }
+    parts.push(q);
+    p.centreKey=key;
+}
+// Swap the backing image on the existing panel. Do not release the KOMBI
+// target, unhost an unchanged phone map, or allocate a second full panel.
+function swap(host,name){
+    const plate=host.widgets.get('g20'),layout=host.layouts.load(name);
+    if(!plate||!plate.g20||layout.widgets.length!==1||layout.widgets[0].id!=='g20'||
+       layout.widgets[0].type!=='g20plate'||!layout.mapLive)return false;
+    const plan=layout.widgets.slice();
+    splitLayers(plan,host);
+    if(!plan.every(w=>{
+        const old=host.widgets.get(w.id);
+        return old&&['type','x','y','w','h','z','class'].every(k=>old.w[k]===w[k]);
+    }))return false;
+    const w=plan.find(item=>item.id==='g20');
+    const nextRect=host._mapHostRect(layout);
+    if(!nextRect)return false;
+    const preview=Object.create(host);
+    preview.mapRect=nextRect;
+    const next=load(preview,{w});
+    const oldName=host.activeName;
+    host.mapRect=nextRect;
+    host.activeName=name;
+    host.g20View=host.setting('g20View');
+    host.layoutTheme=layout.theme;
+    host.shown=plan;
+    host._setNeeds(plan);
+    plate.w=w;
+    plate.g20=next;
+    host._wazeWant();
+    host.mapShown=host.setting('mapUp');
+    update(host,plate,Date.now(),true);
+    if(oldName!==name)pulse(host);
+    return true;
+}
+// Two narrow moving highlights follow the sloping instruments. An effect
+// changes a few floats per tick, never the opacity of the live plate.
+const sweep=`precision mediump float;
+varying vec2 v_uv;
+uniform float u_phase;
+uniform vec3 u_tint;
+uniform vec3 u_shape;
+void main(){
+    float f=u_phase;
+    if(f<=0.0 || f>=1.0){gl_FragColor=vec4(0.0);return;}
+    float y=150.0+490.0*v_uv.y;
+    float x=abs(v_uv.x-.5)*1760.0;
+    float t=clamp((y-292.0)/336.0,0.0,1.0);
+    float lane=mix(u_shape.x,u_shape.y,t)-max(292.0-y,0.0)*u_shape.z;
+    float d=abs(x-lane);
+    float band=abs(y-(732.0-710.0*f));
+    float glow=(1.0-smoothstep(0.0,86.0,d))*(1.0-smoothstep(0.0,154.0,band));
+    float edge=(1.0-smoothstep(1.0,6.0,d))*(1.0-smoothstep(0.0,97.0,band));
+    float a=(glow*.42+edge*.52)*smoothstep(0.0,.2,f)*(1.0-smoothstep(.78,1.0,f));
+    gl_FragColor=vec4(mix(u_tint,vec3(1.0),edge*.75),a);
+}`;
+function pulse(host){
+    const s=host.widgets.get('g20Sweep'),x=host.widgets.get('g20');
+    if(!s||!x||!x.g20||x.g20.blank)return;
+    const mode=host.driveMode,asset=x.w.asset;
+    const tint=mode==='sport'?[1,.19,.04]:mode==='eco'?[.04,.92,.78]:[.1,.53,1];
+    const shape=/_reduziert$|_gallery$/.test(asset)?[538,218,.82]:
+        asset==='g20_m_fi'?[655,456,.54]:
+        /_(sport|plus|sportindividual)_/.test(asset)?[601,401,.77]:[827,607,.8];
+    s.c.uniform(s.ref,'u_shape',shape);
+    s.c.uniform(s.ref,'u_tint',tint);
+    s.start=Date.now();
+}
+function animate(s,now,force){
+    if(!s.start&&!force)return;
+    const t=s.start?Math.max(0,(now-s.start)/780):1;
+    s.c.uniform(s.ref,'u_phase',[t>=1?0:t]);
+    if(t>=1)s.start=0;
+}
+module.exports={update,viewport,splitLayers,swap,sweep,animate,pulse};

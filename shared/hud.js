@@ -299,8 +299,8 @@ const CLAIM_MS = 1000;
 
 const BOOST_SCALE = { factor: 0.01, offset: 0, invalid: 255 }; // see header comment
 // the widget types drawn as pixels (image layers, packed into sheets unless "own": true); the rest are shaders
-const G20Plate = require('./g20_plate');
-const IMAGE_TYPES = { g20plate: true, text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
+function g20Plate() { return require('./g20_plate'); }
+const IMAGE_TYPES = { g20plate: true, g20strip: true, text: true, scale: true, stripe: true, badge: true, gridlabels: true, icon: true, swatchimg: true, nav: true, garland: true };
 const STATUS_ASK_MS = 2000;      // after a rebuild: ask cluster-render for its own status text
 // an image layer is "stalled" until its first pixels reach cluster-render, which after a rebuild takes a second or two
 // through the upload budget: normal. Only one still stalled this long is logged as a problem (and its recovery)
@@ -993,7 +993,8 @@ class HudApp {
     /** Waze's map on the panel only while the setting is on and the theme shown has a map window. */
     _wazeWant() {
         if (!this.waze) return;
-        const on = !!(this.started && this.setting('mapInTheme') === true && this.mapLayout);
+        const centre = /^g20_/.test(this.activeName) ? this.setting('g20View') : 'map';
+        const on = !!(this.started && this.setting('mapInTheme') === true && this.mapLayout && (!centre || centre === 'map'));
         this.waze.want(on);
         this._mapHost(on ? this.mapRect : null);
     }
@@ -1016,7 +1017,7 @@ class HudApp {
         const clamp = (v, hi) => Math.max(0, Math.min(hi, Math.round(v)));
         r.src_x = clamp(r.x + r.w / 2 - MAP_SLOT[0] - r.src_w / 2, MAP_SLOT[2] - r.src_w);
         r.src_y = clamp(r.y + r.h / 2 - MAP_SLOT[1] - r.src_h / 2, MAP_SLOT[3] - r.src_h);
-        if (w.type === 'g20plate') return G20Plate.viewport(r);
+        if (w.type === 'g20plate') return g20Plate().viewport(r);
         return r;
     }
 
@@ -1201,7 +1202,9 @@ class HudApp {
         if (this.screen && this.screen.yielded) return 'off';
         if (this.claimBy) return 'off';
         if (this.vstate.hold()) return 'off';           // the switch-off guard (_vehKeep keeps what is up at 8)
-        return this._chosenName();
+        const name = this._chosenName();
+        // Full-screen panel suppresses BMW widget 0x200. Release it for native BC.
+        return /^g20_/.test(name) && this.setting('g20View') === 'bc' ? 'off' : name;
     }
     /** The layout the driver picked for now, before anything that makes us step aside. */
     _chosenName() {
@@ -1379,7 +1382,11 @@ class HudApp {
         if (m === this.driveMode && variant === this.driveVariant && phev === this.drivePhev) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + (phev ? ' (' + phev + ')' : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant; this.drivePhev = phev;
-        if (this._layoutName() !== this.activeName) this._rebuild(); else this._status();
+        if (this._layoutName() !== this.activeName) this._rebuild();
+        else {
+            if (this.widgets.has('g20')) g20Plate().pulse(this);
+            this._status();
+        }
     }
 
     _diag(name, v, drop) {
@@ -1967,6 +1974,14 @@ class HudApp {
     _rebuildInner() {
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (this._vehKeep()) return;
+        const nextName = this._layoutName();
+        if (this.widgets.has('g20') && /^g20_/.test(nextName) &&
+            (nextName !== this.activeName || this.g20View !== this.setting('g20View'))) {
+            try {
+                if (g20Plate().swap(this,nextName)) return;
+            } catch (e) { this.log.warn('G20 change: ' + e.message); }
+        }
+        this.g20View = this.target === 'panel' ? this.setting('g20View') : null;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
         this.placed = [];
         this.widgets.clear();
@@ -2026,6 +2041,9 @@ class HudApp {
         const shown = layout.widgets.filter((w) => !(w.toggle && !this._toggleOn(w.toggle)) && !(w.themes && w.themes.indexOf(this.themeName) < 0)
             && !(keepStrip && w.stripRow))
             .map((w) => (w.stripRow ? Object.assign({}, w) : w));
+        // The native gear, belt and centre message windows must not even be
+        // inside the bounding box of a G20 layer. Expand before layer planning.
+        if (shown.some(w => w.type === 'g20plate')) g20Plate().splitLayers(shown, this);
         this.shown = shown;              // for a scale to find its rev bar (driver camera wings)
         this._setNeeds(shown);
         // plan the layers first (a sheet's size is only known once every member is placed), then make them
@@ -2213,7 +2231,7 @@ class HudApp {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
-            else ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
+            else ref = c.effect(Object.assign({ fs: w.type === 'g20sweep' ? g20Plate().sweep : w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
@@ -2646,7 +2664,7 @@ class HudApp {
     _mapLive() {
         this.mapShown = this.setting('mapUp');
         const g20 = this.widgets.get('g20');
-        if (g20 && g20.w.type === 'g20plate') { G20Plate.update(this, g20, Date.now(), true); this._status(); return; }
+        if (g20 && g20.w.type === 'g20plate') { g20Plate().update(this, g20, Date.now(), true); this._status(); return; }
         this.widgets.forEach((x) => { if (!x.sheet && x.c && x.w.holeWhen === 'mapUp') x.c.uniform(x.ref, 'u_hole', this._hole(x.w)); });
         this._status();
     }
@@ -2699,7 +2717,9 @@ class HudApp {
     }
 
     _update(x, now, force) {
-        if (x.w.type === 'g20plate') return G20Plate.update(this, x, now, force);
+        if (x.w.type === 'g20sweep') return g20Plate().animate(x,now,force);
+        if (x.w.type === 'g20strip') return; // driven by the plate, including signal loss
+        if (x.w.type === 'g20plate') return g20Plate().update(this, x, now, force);
         const w = x.w;
         if (w.type === 'atext') {
             if (!force && now - x.lastPaint < (w.rate || TEXT_MS)) return;
