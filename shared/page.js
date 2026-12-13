@@ -503,6 +503,13 @@ class Page {
         let y = 84;
         const w = CW * 0.6;
         if (this.item('g20View')) y = this.chipRow(cv, CX, y, CW, 'G20 Ansicht', 'g20View');
+        if (this.item('g20BcKey')) {
+            const count = this.hud.g20Clicks || 0;
+            const state = this.get('g20View') === 'bc' ? 'BMW Original aktiv' :
+                !this.get('g20BcKey') ? 'aus' : count ? 'Wechsel erkannt (' + count + ')' :
+                this.hud.g20StalkSeen ? 'Hebelsignal empfangen' : 'warte auf Hebelsignal';
+            y = this.toggleRow(cv, CX, y, w, 'BC-Taste am Blinkerhebel  ·  ' + state, 'g20BcKey');
+        }
         y = this.toggleRow(cv, CX, y, w, 'Show phone map inside the theme', 'mapInTheme');
         // live state from waze.js: the map showing, waiting, the Waze app busy, Waze on Cluster missing
         const info = this.hud.waze ? this.hud.waze.info() : { text: 'Not available in this app', up: false, ok: false };
@@ -513,8 +520,8 @@ class Page {
         cv.text(text, CX + 46, y + 30, 18, info.up ? C.live : C.text, { literal: true });
         y += 54;
         note(cv, CX, y + 26, [
-            'G20: Karte, Musik und G-Meter lassen sich hier umschalten.',
-            'BMW BC gibt das Kombiinstrument für die BC-Taste frei. Karte aktiviert das G20-Design wieder.',
+            'BC kurz drücken und loslassen für Karte, Musik und G-Meter. Langes Drücken wechselt die Ansicht nicht.',
+            'BMW Original beendet das G20-Design. Mit Karte, Musik oder G-Meter kommst du zurück.',
             'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
             'with cluster-render 0.8.2 or newer.',
             'Choose the navigation app on your phone.',

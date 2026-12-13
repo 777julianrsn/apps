@@ -74,6 +74,7 @@ function load(host, x) {
     const map=custom||!!(w.hole && host.setting('mapUp')===true);
     const pix = Buffer.alloc(BYTES);
     unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
+    extendWings(pix,w.asset);
     // The original artwork includes a static mode caption. Always clear it, even in OEM mode.
     if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
     if (map && !custom) {
@@ -101,7 +102,8 @@ function load(host, x) {
         }
         shift={pix,a:g,glyphs:atlas,showDNumber:spec.showDNumber};
     }
-    return { pix, a, map, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
+    const lower=host.setting('g20NativeStrip')===true?null:makeSill(pix,w.asset);
+    return { pix, lower, a, map, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
 }
 function pos(axis, v) {
     if (!finite(v) || v < 0) return null;
@@ -144,8 +146,7 @@ function splitLayers(shown,host){
         type:'g20strip',own:true,y:H,h:720-H,class:plate.class,z:plate.z,conn:plate.conn
     },s));
     // The plate paints the strip images. Create their handles first.
-    shown.splice(i,1,...strips,Object.assign({},plate,{h:H}),
-        {id:'g20Sweep',type:'g20sweep',class:'content',z:plate.z+1,x:80,y:150,w:1760,h:490,own:true});
+    shown.splice(i,1,...strips,Object.assign({},plate,{h:H}));
 
 }
 function clearStrips(host){
@@ -173,7 +174,7 @@ function readouts(host,d,now){
     return {enabled:true,pct,litres,range,ambient,oil,fahrenheit,clock,
         ampm:/^(AM|PM)$/.test(ampm)?ampm:'',mode:actual,hot:oil!==null&&finite(warn)&&warn>0&&oil>=warn};
 }
-const WHITE=[245,247,250],DIM=[185,195,206],BLACK=[0,0,0],AMBER=[255,168,58],RED=[255,65,58];
+const WHITE=[245,247,250],DIM=[185,195,206],AMBER=[255,168,58],RED=[255,65,58];
 function fill(part,x,y,w,h,color){
     const pitch=part.rect.w,b=part.buf;
     const rgba=(0xff000000|(color[2]<<16)|(color[1]<<8)|color[0])>>>0;
@@ -217,15 +218,68 @@ function track(part,x,y,w,t,oil,low){
         }
     }
 }
-function strip(w){
-    return {rect:{w,h:60},buf:Buffer.alloc(w*60*4)};
+// Continue the instrument paint through y=646 down to the physical edge.
+// Split only at BMW's native windows, shading to black before each cut.
+// Palette pairs are the deep reflection and the bright edge of the bevel.
+const SPORT=[[116,13,66],[255,82,28]], ECO=[[4,63,103],[24,223,203]],
+      COMFORT=[[17,40,132],[55,163,255]];
+function palette(asset,right){
+    if(asset==='g20_m_fi')return right?SPORT:COMFORT;
+    return /^g20_(sport|plus)/.test(asset)?SPORT:/^g20_eco/.test(asset)?ECO:COMFORT;
 }
-function leftSide(r,bridge){
-    const q=strip(570),fuel=r.pct!==null||r.litres!==null;
+function sat(t){return Math.max(0,Math.min(1,t));}
+function ease(t){t=sat(t);return t*t*(3-2*t);}
+function crease(x){
+    return 637+Math.min(14,Math.max(0,(x-195)*.19))-5*ease((x-435)/305);
+}
+function makeSill(pix,asset){
+    const lower=Buffer.alloc(W*60*4);
+    // Two slim swept wings, with a continuous highlight across the mode caption.
+    for(let x=0;x<W;x++){
+        const right=x>=960,u=right?1919-x:x,c=palette(asset,right);
+        const ridge=crease(u);
+        const flare=.54+.46*ease(1-Math.abs(u-238)/380);
+        const wing=ease(((right?460:570)-u)/100);
+        const tail=right?ease((u-540)/95)*ease((800-u)/94):0;
+        const tint=wing+.41*tail;
+        const centre=.56*ease((u-630)/280);
+        const intensity=.58+.42*ease(1-Math.abs(u-311)/365);
+        for(let y=568;y<720;y++){
+            const buffer=y<660?pix:lower,offset=((y<660?y:y-660)*W+x)*4;
+            if(y<646&&!buffer[offset+3])continue;
+            const d=y-ridge,dist=Math.abs(d);
+            const base=(.29+.14*ease((y-630)/88)) * tint * ease((y-570)/92)*intensity;
+            const edge=flare*(.53*ease(1-dist/2.1)+.16*ease(1-dist/10)+.14*ease(1-dist/44));
+            const taper=ease((y-646)/14);
+            const rim=edge*((.49+.51*wing+centre)*(1-taper)+tint*taper);
+            const floor=tint*intensity*(.115+.07*ease((y-666)/54))*ease((y-622)/65);
+            const fold=tint*.065*ease(1-Math.abs(u+1.6*(y-660)-342)/38)*ease((y-632)/40);
+            for(let k=0;k<3;k++){
+                const v=base*c[0][k]+(rim+floor+fold)*c[1][k];
+                buffer[offset+k]+=Math.min(255-buffer[offset+k],Math.round(v*(1-buffer[offset+k]/255)));
+            }
+            if(y>=646)buffer[offset+3]=255;
+        }
+    }
+    return lower;
+}
+function underlay(q,p,x,width){
+    const stride=q.rect.w;
+    for(let y=0;y<60;y++){
+        const src=((y*W)+q.origin+x)*4;
+        p.lower.copy(q.buf,(y*stride+x)*4,src,src+4*width);
+    }
+}
+
+function strip(w,origin){
+    return {origin,rect:{w,h:60},buf:Buffer.alloc(w*60*4)};
+}
+function leftSide(r,bridge,p){
+    const q=strip(570,0),fuel=r.pct!==null||r.litres!==null;
     const low=r.pct!==null&&r.pct<=12;
     // Do not discard the clock, range or fuel reading when a different signal is absent.
     if(r.range!==null){
-        fill(q,0,0,316,60,BLACK);
+        underlay(q,p,0,316);
         icon(q,15,13,'fuel',low?AMBER:WHITE);
         const v=String(r.range),width=textRaster.measure(v,'m_mid',0);
         const start=166-Math.round((width+41)/2);
@@ -241,30 +295,54 @@ function leftSide(r,bridge){
         if(r.pct!==null)track(bridge,80,2,180,r.pct/100,false,low);
     }
     if(r.clock){
-        fill(q,316,0,254,60,BLACK);
+        underlay(q,p,316,254);
         label(q,r.ampm?327:345,15,168,30,r.clock,'m_mid',WHITE);
         if(r.ampm)label(q,486,21,52,24,r.ampm,'m_label',DIM);
     }
     return q;
 }
-function rightSide(r){
-    const q=strip(460),unit=r.fahrenheit?'°F':'°C';
+function rightSide(r,p){
+    const q=strip(460,1460),unit=r.fahrenheit?'°F':'°C';
     const degrees=v=>r.fahrenheit?v*9/5+32:v;
     if(r.ambient!==null){
-        fill(q,0,0,202,60,BLACK);
+        underlay(q,p,0,202);
         const value=degrees(r.ambient),s=(value>0?'+':'')+value.toFixed(1);
         const width=textRaster.measure(s,'m_mid',0),start=99-Math.round((width+34)/2);
         label(q,start,15,width+2,30,s,'m_mid',WHITE);
         label(q,start+width+2,18,40,32,unit,'m_tiny',WHITE);
     }
     if(r.oil!==null){
-        fill(q,202,0,258,60,BLACK);
+        underlay(q,p,202,258);
         const color=r.hot?RED:WHITE;
         label(q,211,0,182,32,Math.round(degrees(r.oil))+unit,'s_unit',color);
         track(q,212,40,180,(r.oil-50)/100,true,false);
         icon(q,410,13,'oilcan',color);
     }
     return q;
+}
+// The templates had an X3 hood crop and an open 56px column on either
+// side. Paint through to both physical G20 edges before applying the map
+// mask. The top middle (camera and telltales) stays exactly as supplied.
+function extendWings(pix,asset){
+    for(let side=0;side<2;side++){
+        const rgb=palette(asset,side)[1];
+        for(let y=0;y<PLATE_H;y++){
+            const light=ease((y-116)/275)*ease((646-y)/100);
+            const band=17+Math.abs(325-y)*.51;
+            const width=y<150?730:234;
+            for(let u=0;u<width;u++){
+                const i=4*(W*y+(side?W-1-u:u));
+                if(!pix[i+3])pix.writeUInt32LE(0xff000000,i);
+                else pix[i+3]=255;
+                if(u>=234||!light)continue;
+                const f=light*ease(1-u/234)*(.098+.10*ease(1-Math.abs(u-band)/84));
+                for(let k=0;k<3;k++){
+                    const c=pix[i+k];
+                    pix[i+k]=c+Math.round((255-c)*f*rgb[k]/255);
+                }
+            }
+        }
+    }
 }
 function updateReadouts(host,p,r,parts){
     const left=host.widgets.get('g20Left'),right=host.widgets.get('g20Right'),mode=host.widgets.get('g20Mode');
@@ -273,26 +351,27 @@ function updateReadouts(host,p,r,parts){
     const caption=box(p.pix,818,600,284,38);
     if(!r.enabled)clearStrips(host);
     else{
-        fill(bridge,0,0,W,H-PLATE_H,BLACK);
+        // The bridge and the side panels share the same continuous gradient.
         if(left){
-            const q=leftSide(r,bridge);
+            const q=leftSide(r,bridge,p);
             host._blit(left,null,q.buf);
-            if(r.pct!==null||(r.range!==null&&r.litres!==null))fill(edgeL,0,0,56,209,BLACK);
         }
         if(right){
-            host._blit(right,null,rightSide(r).buf);
-            if(r.oil!==null)fill(edgeR,0,0,56,209,BLACK);
+            host._blit(right,null,rightSide(r,p).buf);
         }
         if(mode){
-            const q=strip(260);
+            const q=strip(260,1120);
             if(r.mode){
                 const col=/^SPORT/.test(r.mode)?[255,102,72]:/^ECO/.test(r.mode)?[91,208,239]:WHITE;
                 label(caption,0,4,284,30,r.mode,'s_unit',col);
-                fill(q,0,0,260,60,BLACK);
+                underlay(q,p,0,260);
             }
             host._blit(mode,null,q.buf);
         }
     }
+    // Fall back to the original gauge only if we cannot display a real reading.
+    if(!r.enabled||(r.pct===null&&(r.range===null||r.litres===null)))edgeL.buf.fill(0);
+    if(!r.enabled||r.oil===null)edgeR.buf.fill(0);
     parts.push(bridge,edgeL,edgeR,caption);
 }
 function stageString(d,host,showDNumber){
@@ -360,13 +439,12 @@ function update(host,x,now,force) {
         if(!p.blank||force){
             host._blit(x,null,Buffer.alloc(BYTES));
             clearStrips(host);
-            const fx=host.widgets.get('g20Sweep');
-            if(fx&&fx.start){fx.start=0;animate(fx,now,true);}
+            x.motion=null;
         }
         p.blank=true;p.started=false;p.value=null;p.last=[];p.readoutKey=null;return;
     }
     p.blank=false;
-    const full=force||!p.started,parts=[],v=Math.round(speed);
+    const full=force||!p.started||!!(x.motion&&!x.motion.frame),parts=[],v=Math.round(speed);
 
     p.rails.forEach((rail,i)=>{
         // The host's fallback assumes a reference engine. Use only a fresh percentage reported by the car.
@@ -405,14 +483,7 @@ function update(host,x,now,force) {
         }
     }
     if(p.view==='music'||p.view==='g')centre(host,p,now,full,parts);
-    if(full){
-        const composite=Buffer.from(p.pix);
-        parts.forEach(item=>{
-            const b=item.buf,r=item.rect;
-            for(let y=0;y<r.h;y++)b.copy(composite,4*(r.x+(y+r.y)*W),4*y*r.w,4*(y+1)*r.w);
-        });
-        host._blit(x,null,composite);
-    }else if(parts.length)host._blit(x,parts.map(item=>item.rect),Buffer.concat(parts.map(item=>item.buf)));
+    paintFrame(host,x,p,now,full,parts);
     p.started=true;
 }
 // The map geometry moves speed and gear aside, including on Focus layouts.
@@ -506,47 +577,122 @@ function swap(host,name){
     plate.g20=next;
     host._wazeWant();
     host.mapShown=host.setting('mapUp');
-    update(host,plate,Date.now(),true);
     if(oldName!==name)pulse(host);
+    else plate.motion=null;
+    update(host,plate,Date.now(),true);
     return true;
 }
-// Two narrow moving highlights follow the sloping instruments. An effect
-// changes a few floats per tick, never the opacity of the live plate.
-const sweep=`precision mediump float;
-varying vec2 v_uv;
-uniform float u_phase;
-uniform vec3 u_tint;
-uniform vec3 u_shape;
-void main(){
-    float f=u_phase;
-    if(f<=0.0 || f>=1.0){gl_FragColor=vec4(0.0);return;}
-    float y=150.0+490.0*v_uv.y;
-    float x=abs(v_uv.x-.5)*1760.0;
-    float t=clamp((y-292.0)/336.0,0.0,1.0);
-    float lane=mix(u_shape.x,u_shape.y,t)-max(292.0-y,0.0)*u_shape.z;
-    float d=abs(x-lane);
-    float band=abs(y-(732.0-710.0*f));
-    float glow=(1.0-smoothstep(0.0,86.0,d))*(1.0-smoothstep(0.0,154.0,band));
-    float edge=(1.0-smoothstep(1.0,6.0,d))*(1.0-smoothstep(0.0,97.0,band));
-    float a=(glow*.42+edge*.52)*smoothstep(0.0,.2,f)*(1.0-smoothstep(.78,1.0,f));
-    gl_FragColor=vec4(mix(u_tint,vec3(1.0),edge*.75),a);
-}`;
-function pulse(host){
-    const s=host.widgets.get('g20Sweep'),x=host.widgets.get('g20');
-    if(!s||!x||!x.g20||x.g20.blank)return;
-    const mode=host.driveMode,asset=x.w.asset;
-    const tint=mode==='sport'?[1,.19,.04]:mode==='eco'?[.04,.92,.78]:[.1,.53,1];
-    const shape=/_reduziert$|_gallery$/.test(asset)?[538,218,.82]:
-        asset==='g20_m_fi'?[655,456,.54]:
-        /_(sport|plus|sportindividual)_/.test(asset)?[601,401,.77]:[827,607,.8];
-    s.c.uniform(s.ref,'u_shape',shape);
-    s.c.uniform(s.ref,'u_tint',tint);
-    s.start=Date.now();
+// The transition is baked into the live panel, not a separate effect layer.
+// Keep one scratch frame only during the sweep. It always includes the newest
+// speed, gear and scale patches. Last frame restores the exact unlit artwork.
+function pulse(host,lead){
+    const x=host.widgets.get('g20');
+    if(!x||!x.g20||x.g20.blank)return;
+    const mode=host.driveMode;
+    const tone=mode==='sport'?SPORT:mode==='eco'?ECO:mode==='comfort'?COMFORT:palette(x.w.asset,false);
+    x.motion={color:tone[1],elapsed:0,last:null,prev:[],frame:null,lead:!!lead};
 }
-function animate(s,now,force){
-    if(!s.start&&!force)return;
-    const t=s.start?Math.max(0,(now-s.start)/780):1;
-    s.c.uniform(s.ref,'u_phase',[t>=1?0:t]);
-    if(t>=1)s.start=0;
+function writePatch(dest,item){
+    const r=item.rect,line=r.w*4;
+    for(let i=0;i<r.h;i++)item.buf.copy(dest,((r.y+i)*W+r.x)*4,i*line,(i+1)*line);
 }
-module.exports={update,viewport,splitLayers,swap,sweep,animate,pulse};
+function light(buf,o,rgb,power,core){
+    if(buf[o+3]<255)return; // camera / map cut-outs and OEM windows
+    const a=power/255;
+    for(let k=0;k<3;k++){
+        const c=buf[o+k];
+        buf[o+k]=c+Math.round((255-c)*a*(rgb[k]+(255-rgb[k])*core));
+    }
+}
+function footLight(base,f,tint){
+    const q=box(base,0,635,W,25);
+    const head=46+1060*(1-(1-f)*(1-f));
+    for(let x=0;x<W;x++){
+        const u=Math.min(x,W-1-x),behind=head-Math.abs(959.5-x);
+        if(behind< -116||behind>470)continue;
+        const ridge=crease(u);
+        const strength=ease((behind+116)/116)*ease(1-behind/470);
+        const white=ease(1-Math.abs(behind)/110);
+        for(let j=0;j<25;j++){
+            const d=Math.abs(635+j-ridge);
+            const power=strength*(.5*ease(1-d/14)+.49*ease(1-d/3));
+            light(q.buf,(j*W+x)*4,tint,power,white);
+        }
+    }
+    return q;
+}
+// Moving blades trace the actual rail coordinates in the selected artwork.
+// They follow the outside contour, clear of the speed/gear numerals. Minimal
+// layouts without a rail get two shorter, mirrored blades at the flanks.
+function readoutAt(g,x,y){
+    return g&&Math.abs(y-g.y)<=g.h/2+55&&Math.abs(x-Math.min(g.x,W-g.x))<=g.w/2+4;
+}
+function railLights(p,base,f,tint){
+    const rail=p.rails.find(r=>r.key==='speed');
+    const start=rail?rail.start:164,end=rail?rail.end:623;
+    const head=end+46-(end-start+220)*(f*(1.54-.54*f));
+    const top=Math.max(start,Math.floor(head-90)),bottom=Math.min(end,Math.ceil(head+190));
+    if(top>=bottom)return [];
+    const path=[];
+    let min=W,max=0;
+    for(let y=top;y<=bottom;y++){
+        const span=rail&&rail.spans[y-start];
+        const outer=span?span[0]:Math.round(98+Math.abs(y-325)*.61);
+        const at=Math.max(50,outer-22);
+        min=Math.min(min,at);
+        max=Math.max(max,at);
+        path.push(at);
+    }
+    const l=Math.max(0,min-107),w=max+69-l,h=path.length;
+    const a=box(base,l,top,w,h),b=box(base,W-l-w,top,w,h);
+    for(let j=0;j<h;j++){
+        const y=top+j,dy=y-head;
+        const glow=ease((dy+90)/90)*ease(1-dy/190);
+        const peak=ease(1-Math.abs(dy)/48);
+        const cap=ease((y-start)/18)*ease((end-y)/20);
+        for(let d=-106;d<=68;d++){
+            const dist=Math.abs(d),x=path[j]+d-l;
+            if(x<0||x>=w)continue;
+            const beam=ease(1-dist/7),facet=ease(1-Math.abs(d+29)/28);
+            const intensity=glow*cap*(.57*ease(1-dist/106)+.28*facet+.42*beam);
+            const white=peak*(.95*beam+.14*facet);
+            const ix=l+x;
+            if(readoutAt(p.a,ix,y)||(p.shift&&readoutAt(p.shift.a,ix,y)))continue;
+            light(a.buf,4*(j*w+x),tint,intensity,white);
+            light(b.buf,4*((j+1)*w-x-1),tint,intensity,white);
+        }
+    }
+    return [a,b];
+}
+function paintFrame(host,x,p,now,full,parts){
+    const fx=x.motion;
+    const frame=full?Buffer.from(p.pix):fx&&fx.frame;
+    if(frame)parts.forEach(q=>writePatch(frame,q));
+    let out=frame;
+    if(fx&&frame){
+        // Wait for the first large texture upload. On a slow connection,
+        // never let elapsed wall time alone swallow the animation.
+        // Under sustained back pressure advance with a bounded step, then
+        // restore the last clean image, even if the socket never reports drain.
+        if(fx.last!==null)fx.elapsed+=Math.min(x.c.blocked?35:90,Math.max(0,now-fx.last));
+        fx.last=now;
+        fx.frame=frame;
+        const t=fx.elapsed;
+        if(!full)fx.prev.forEach(r=>parts.push(box(frame,r.x,r.y,r.w,r.h)));
+        const lights=[];
+        if(fx.lead)lights.push(footLight(frame,.67*(1-sat(t/220)),fx.color));
+        else {
+            if(t<560)lights.push(footLight(frame,t/560,fx.color));
+            if(t>=100&&t<1060)lights.push(...railLights(p,frame,(t-100)/960,fx.color));
+        }
+        fx.prev=lights.map(q=>q.rect);
+        if(full){
+            out=Buffer.from(frame);
+            lights.forEach(q=>writePatch(out,q));
+        }else parts.push(...lights);
+        if(t>=1060)x.motion=null;
+    }
+    if(full)host._blit(x,null,out);
+    else if(parts.length)host._blit(x,parts.map(q=>q.rect),Buffer.concat(parts.map(q=>q.buf)));
+}
+module.exports={update,viewport,splitLayers,swap,pulse};

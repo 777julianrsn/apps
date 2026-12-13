@@ -610,6 +610,7 @@ class HudApp {
         ctx.settings.onChange((key) => {
             // a theme or layout picked anywhere (the page asks first, the kit's All settings list doesn't): no longer stepping aside
             if (['hudLayout', 'inComfort', 'inSport', 'inEco', 'inHybrid', 'inElectric', 'byMode'].indexOf(key) >= 0 && this.screen.yielded) this.screen.release();
+            if (key === 'g20BcKey') { this.g20Keys = null; this._status(); return; }
             if (PLACE_KEYS.indexOf(key) >= 0) this._guard('place', () => this._place());
             else if (LIVE_KEYS.indexOf(key) >= 0) this.widgets.forEach((x) => { x.last = null; });
             else if (key === 'autoStart') { /* read by main.js at the next start only */ }
@@ -746,6 +747,43 @@ class HudApp {
         return ok ? v : s.default;
     }
 
+    // BMW Light / operationColumnStalks bit 6. Signal identification:
+    // https://github.com/Hyperionism/idrive7-cockpit-plus (KOMBI4).
+    // Click on release. The two event streams can have different idle values
+    // and may echo a press. Track each separately, resolve just one click.
+    _g20Key(channel, packet, now) {
+        const raw = packet && typeof packet === 'object' ? packet.operationColumnStalks : packet;
+        if (!this.g20Keys) this.g20Keys = [null, null];
+        const keys = this.g20Keys;
+        if (!Number.isInteger(raw) || raw < 0 || raw >= 255) {
+            keys[channel] = null;
+            return;
+        }
+        this.g20StalkSeen = true;
+        const x = this.widgets.get('g20');
+        if (this.setting('g20BcKey') !== true || !this.started || !this.client.ready ||
+            !x || !x.g20 || x.g20.blank || this.vstate.hold() || this.setting('g20View') === 'bc' ||
+            (this.screen && this.screen.yielded) || this.claimBy || this.car.data().demo) {
+            this.g20Keys = null;
+            return;
+        }
+        if (raw & 64) {
+            if (keys[channel] === null) keys[channel] = { when: now, panel: x };
+            return;
+        }
+        const down = keys[channel];
+        keys[channel] = null;
+        if (!down || down.panel !== x || now < down.when || now - down.when > 1000 ||
+            (this.g20LastPress != null && down.when - this.g20LastPress < 220)) return;
+        const next = { map: 'music', music: 'g', g: 'map' }[this.setting('g20View')];
+        if (!next) return;
+        this.g20LastPress = now;
+        this.g20Keys = null;
+        this.g20Clicks = (this.g20Clicks || 0) + 1;
+        // The same change listener as the touch controls keeps page, map host and panel in sync.
+        this.ctx.settings.set('g20View', next);
+    }
+
     _setupVehicleData() {
         const extra = {
             // BMW's vehicle state, for the switch-off guard (vehicle_state.js)
@@ -844,6 +882,13 @@ class HudApp {
             playerMetadata: (v) => this._mediaFeed('meta', v),
             trackProgress: (v) => this._mediaFeed('progress', v),
         };
+        // Passive subscription only. The optional Light proxy may be absent on older units.
+        if (this.target === 'panel' && this.ctx.settings.item('g20BcKey')) {
+            extra['de.bmw.body.Light'] = {
+                IndicatorSteeringColumn: v => this._g20Key(0, v, Date.now()),
+                IndicatorSteeringColumnComplete: v => this._g20Key(1, v, Date.now()),
+            };
+        }
         this.car = new Car(this.ctx, ['rpm', 'speed', 'temps', 'accel', 'gear', 'torque'], extra);
         // "Play demo": this.car becomes the show's stand-in (the car's own data unless the show plays)
         this.demo = new DemoShow(this.car, this._demoHooks(), this.log);
@@ -1382,7 +1427,14 @@ class HudApp {
         if (m === this.driveMode && variant === this.driveVariant && phev === this.drivePhev) return;
         this.log.info('drive mode ' + MODE_NAME[m] + (variant ? ' ' + variant : '') + (phev ? ' (' + phev + ')' : '') + ' (' + raw + ')');
         this.driveMode = m; this.driveVariant = variant; this.drivePhev = phev;
-        if (this._layoutName() !== this.activeName) this._rebuild();
+        const to = this._layoutName();
+        this.g20ChangeAt = 0;
+        if (to !== this.activeName && /^g20_/.test(to) && this.widgets.has('g20') && this.client.ready) {
+            // Light runs inward on the outgoing face before it opens up the new one.
+            // Keep updating real speed, RPM, gear and status during the handover.
+            this.g20ChangeAt = Date.now() + 240;
+            g20Plate().pulse(this, true);
+        } else if (to !== this.activeName) this._rebuild();
         else {
             if (this.widgets.has('g20')) g20Plate().pulse(this);
             this._status();
@@ -1972,6 +2024,7 @@ class HudApp {
     }
 
     _rebuildInner() {
+        this.g20ChangeAt = 0;
         if (!this.client.ready) return; // the 'ready' handler calls us again
         if (this._vehKeep()) return;
         const nextName = this._layoutName();
@@ -2231,7 +2284,7 @@ class HudApp {
             c = this._clientAt(this._connOf(w));
             const base = { target: this.target, klass: w.class || 'content', z: w.z || 0, x: w.x, y: w.y, w: w.w, h: w.h };
             if (IMAGE_TYPES[w.type]) ref = c.image(Object.assign({ iw: w.w, ih: w.h }, w.type === 'nav' ? this._navImage(w) : null, base));
-            else ref = c.effect(Object.assign({ fs: w.type === 'g20sweep' ? g20Plate().sweep : w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
+            else ref = c.effect(Object.assign({ fs: w.type === 'swatch' ? calibration.SWATCH : shaders[w.type] }, base));
             if (!ref) { this.log.warn('widget "' + w.id + '": layer refused'); return; }
             this.placed.push({ c, ref, x: w.x, y: w.y, w: w.w, h: w.h });
         }
@@ -2687,6 +2740,7 @@ class HudApp {
         this.flash = flashing ? Math.floor(now / 62.5) % 2 === 0 : false;
         // the count-in's latched flash: the shift bars and arcs flash with it at 5 Hz (shift_cue.js)
         if (!flashing && this._countIn() && this.cue.now.shift) this.flash = this.cue.blink(now);
+        if (this.g20ChangeAt && now >= this.g20ChangeAt) this._rebuild();
         this.widgets.forEach((x) => this._guard('widget ' + x.w.id, () => this._update(x, now, false)));
     }
 
@@ -2717,7 +2771,6 @@ class HudApp {
     }
 
     _update(x, now, force) {
-        if (x.w.type === 'g20sweep') return g20Plate().animate(x,now,force);
         if (x.w.type === 'g20strip') return; // driven by the plate, including signal loss
         if (x.w.type === 'g20plate') return g20Plate().update(this, x, now, force);
         const w = x.w;
