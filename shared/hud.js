@@ -884,9 +884,12 @@ class HudApp {
         };
         // Passive subscription only. The optional Light proxy may be absent on older units.
         if (this.target === 'panel' && this.ctx.settings.item('g20BcKey')) {
-            if (this.ctx.settings.item('g20View').options.some(o => o[0] === 'dash')) {
-                this.g20Art = new (require('./g20_art'))();
-                extra[MEDIA_IF].coverArt = v => this.g20Art.feed(v);
+            if (this.ctx.spec.config && this.ctx.spec.config.g20Media) {
+                this.g20Media = new (require('./g20_media'))(this, mediaText, MEDIA_IF);
+                this.g20Art = this.g20Media.art;
+                extra[MEDIA_IF].playerMetadata = v => this.g20Media.hmi(v);
+                extra[MEDIA_IF].mainMenuMetadata = v => this.g20Media.menu(v);
+                extra[MEDIA_IF].coverArt = v => this.g20Media.cover(v);
             }
             extra['de.bmw.body.Light'] = {
                 IndicatorSteeringColumn: v => this._g20Key(0, v, Date.now()),
@@ -895,6 +898,7 @@ class HudApp {
         }
         this.car = new Car(this.ctx, ['rpm', 'speed', 'temps', 'accel', 'gear', 'torque'], extra);
         // "Play demo": this.car becomes the show's stand-in (the car's own data unless the show plays)
+        if (this.g20Media) this.g20Media.start(this.car);
         this.demo = new DemoShow(this.car, this._demoHooks(), this.log);
         this.car = this.demo.car;
         this.car.setRedline(this.setting('redline'));
@@ -1158,6 +1162,7 @@ class HudApp {
         clearInterval(this.claimTimer);
         clearTimeout(this.statusAskT);
         clearTimeout(this.diagTimer); this.diagTimer = null;
+        if (this.g20Media) this.g20Media.stop();
         this.vstate.stop();
         this.stallTimers.forEach((t) => clearTimeout(t)); this.stallTimers.clear();
         if (this.waze) this._guard('waze stop', () => this.waze.stop());
@@ -1247,6 +1252,14 @@ class HudApp {
     onStatus(fn) { this.statusListeners.push(fn); if (this.lastStatus) fn(this.lastStatus); }
 
     /** The layout name to show now: per drive mode when that's on and known, else the plain setting. */
+    g20OffReason() {
+        if (!this.client.ready) return 'Keine Verbindung zu cluster-render. Status unter Settings prüfen.';
+        if (this.vstate.hold() || this.vehHeld) return 'Fahrzeug im Standby. Anzeige startet bei aktiver Zündung.';
+        if (this.claimBy || this.screen.yielded) return 'Andere App nutzt die Anzeige. Details unter Settings.';
+        if (this._chosenName() === 'off') return 'Kein Theme für diesen Modus. Unten ein Design antippen.';
+        if (this.setting('g20View') === 'bc') return 'BMW Original aktiv. G20-Design antippen, um es wieder einzuschalten.';
+        return 'Details unter Settings.';
+    }
     _layoutName() {
         if (this.screen && this.screen.yielded) return 'off';
         if (this.claimBy) return 'off';
@@ -1395,6 +1408,7 @@ class HudApp {
         if (this.activeName === 'off' && this.vehHeld) return this.label + ' paused: the car is off or switching on / off (vehicle state ' + this.vstate.text() + '); it comes back when the car is on';
         if (this.activeName === 'off' && this.claimBy) return this.label + ' off: ' + this.claimBy.charAt(0).toUpperCase() + this.claimBy.slice(1) + ' has the HUD; it comes back when that app lets go';
         if (this.activeName === 'off' && this.screen.yielded) return this.label + ' off: ' + this.screen.otherName + ' has the screen, pick one here to take it back';
+        if (this.activeName === 'off' && this.target === 'panel' && this.ctx.settings.item('g20View')) return this.label + ' off' + mode + ' · ' + this.g20OffReason();
         if (this.activeName === 'off') return this.label + ' off' + mode + ": BMW's own " + what + ' shows';
         const name = this._layoutLabel(this.activeName);
         const d = this.car.data();
@@ -1434,10 +1448,8 @@ class HudApp {
         const to = this._layoutName();
         this.g20ChangeAt = 0;
         if (to !== this.activeName && /^g20_/.test(to) && this.widgets.has('g20') && this.client.ready) {
-            // Light runs inward on the outgoing face before it opens up the new one.
-            // Keep updating real speed, RPM, gear and status during the handover.
-            this.g20ChangeAt = Date.now() + 240;
-            g20Plate().pulse(this, true);
+            // Coalesce duplicate mode packets until the next gauge tick.
+            this.g20ChangeAt = Date.now();
         } else if (to !== this.activeName) this._rebuild();
         else {
             if (this.widgets.has('g20')) g20Plate().pulse(this);
@@ -2040,6 +2052,8 @@ class HudApp {
         }
         this.g20View = this.target === 'panel' ? this.setting('g20View') : null;
         this._layerRefs().forEach((r) => r.c.drop(r.ref));
+        const wing=this.widgets.get('g20Wings');
+        if(wing&&wing.sheetRef)wing.c.drop(wing.sheetRef);
         this.placed = [];
         this.widgets.clear();
         this.navShown = false;           // the nav widget shows a turn ("navHide" texts are empty then)
@@ -2168,6 +2182,8 @@ class HudApp {
         if (this._offset().x || this._offset().y || this._scale() !== 1) this._place();
         const atlasBytes = this._atlasBytes();
         px += atlasBytes + this.bilder.sweep();
+        const wings=this.widgets.get('g20Wings');
+        if(wings&&wings.sheetRef)px+=2*g20Plate().sheetBytes;
         this.pixelBytes = px;
         const n = this._layerRefs().length, counts = this._connCounts(plan);
         this.log.info('layout "' + layout.name + '": ' + shown.length + ' widgets, ' + this._layerCount(n) + ' (' + effects + ' effects, ' +
@@ -2295,7 +2311,8 @@ class HudApp {
         const x = { w, ref, c, ci: sheet ? sheet.ci : this._connOf(w), sheet: sheet || null, last: null, lastPaint: 0, px: null };
         this.widgets.set(w.id, x);
         const t = this.theme;
-        if (w.type === 'atext') {
+        if (w.type === 'g20wings') g20Plate().mount(x);
+        else if (w.type === 'atext') {
             const a = this._atlas(w.font, x.ci);
             x.atlas = a;
             x.cells = Math.max(1, Math.min(32, isNum(w.cells) ? Math.floor(w.cells) : Math.floor(w.w / a.cellW)));
@@ -2675,14 +2692,13 @@ class HudApp {
             const lines = [[mediaText(v.firstLineText), type(v.firstLineType)], [mediaText(v.secondLineText), type(v.secondLineType)]];
             let title = '', artist = '';
             lines.forEach(([t, k]) => { if (!t) return; if (k === 'TITLE' && !title) title = t; else if (k === 'ARTIST' && !artist) artist = t; });
-            if (!title) title = (lines.find(([t, k]) => t && k !== 'ARTIST' && t !== artist) || [''])[0];
-            if (!artist) artist = (lines.find(([t]) => t && t !== title) || [''])[0];
+            if (!title) title = (lines.find(([t, k]) => t && k !== 'ARTIST' && k !== 'ALBUM' && t !== artist) || [''])[0];
+            if (!artist) artist = (lines.find(([t, k]) => k !== 'ALBUM' && t && t !== title) || [''])[0];
             if (!title && v.threeRowText) {
                 const rows = String(v.threeRowText).split(/[\r\n]+/).map(mediaText).filter(Boolean);
                 title = rows[0] || ''; artist = rows[1] || '';
             }
             if (title !== m.title || artist !== m.artist) { m.elapsed = 0; m.total = 0; m.moved = 0; }
-            if (this.g20Art) this.g20Art.track(v, title, artist);
             m.title = title; m.artist = artist;
         } else {
             const e = Number(v.elapsed), t = Number(v.total);
@@ -2739,6 +2755,7 @@ class HudApp {
         const b = this._boost();
         if (isNum(b) && (!isNum(this.boostPeak) || b > this.boostPeak)) this.boostPeak = b;
         if (!this.client.ready) return;
+        if (this.g20Media) this.g20Media.refresh(now);
         // shift light: blink the whole bar at 8 Hz once the rpm reaches the redline
         const rpm = this._raw('rpm');
         const flashing = isNum(rpm) && rpm >= this.setting('redline') - 150;

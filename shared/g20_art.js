@@ -1,9 +1,14 @@
 'use strict';
-// Only accept locally supplied image bytes from the front HMI. Never resolve a
-// URI, download a cover, or block an instrument update on media arriving.
+// Album art for the active BMW source.
 const zlib = require('zlib');
-const LIMIT = 1024 * 1024, SIZE = 204;
+const LIMIT = 2 * 1024 * 1024, SIZE = 204;
 function bytes(v) {
+    for(let i=0;i<5&&v&&typeof v==='object';i++){
+        if(Buffer.isBuffer(v)||Array.isArray(v))break;
+        if(v instanceof ArrayBuffer)return v.byteLength<=LIMIT?Buffer.from(v):null;
+        if(ArrayBuffer.isView(v))return v.byteLength<=LIMIT?Buffer.from(v.buffer,v.byteOffset,v.byteLength):null;
+        v=v.byteBufferValue||v.binaryValue||v.bytes||v.data||v.value||v.stringValue;
+    }
     if (typeof v === 'string') {
         if (v.length > LIMIT * 1.4) return null;
         return Buffer.from(v.replace(/^data:image\/(jpeg|png);base64,/, ''), 'base64');
@@ -74,26 +79,87 @@ function png(b,done){
     });
     stream.end(Buffer.concat(chunks));
 }
-function id(v){return v==null?'':JSON.stringify(v)}
+// Only use local HMI media files, never a network location. Do not follow
+// symlinks or read unbounded files. Validate the signature before decoding.
+const fs=require('fs');
+function localName(value){
+    if(typeof value!=='string'||value.length>512)return '';
+    let file;
+    try{file=decodeURIComponent(value.replace(/\0+$/,'').trim().replace(/^file:\/\/(?:localhost)?(?=\/)/i,''))}
+    catch(_){return ''}
+    if(!/^\/(tmp|var|mnt|data|fs|dev\/shmem|run|private\/tmp)\//.test(file)||
+       /[\x00-\x1f\\]|(?:^|\/)\.\.?(?:\/|$)/.test(file))return '';
+    if(!/\.(jpe?g|png)$/i.test(file)&&!/cover|artwork|thumbnail/i.test(file))return '';
+    return file;
+}
+function readLocal(file,done){
+    fs.realpath(file,(error,resolved)=>{
+        if(error||!localName(resolved))return done(null);
+        fs.open(resolved,fs.constants.O_RDONLY|fs.constants.O_NOFOLLOW|fs.constants.O_NONBLOCK,(err,fd)=>{
+            if(err)return done(null);
+            const finish=v=>fs.close(fd,()=>done(v));
+            fs.fstat(fd,(ex,st)=>{
+                if(ex||!st.isFile()||st.size<16||st.size>LIMIT)return finish(null);
+                const b=Buffer.alloc(st.size);
+                let used=0;
+                function more(){
+                    fs.read(fd,b,used,used?b.length-used:8,used,(e,n)=>{
+                        if(e||!n)return finish(null);
+                        used+=n;
+                        if(used>=8&&!(b[0]===255&&b[1]===216)&&b.toString('hex',0,8)!=='89504e470d0a1a0a')return finish(null);
+                        if(used===b.length)return finish(b);
+                        more();
+                    });
+                }
+                more();
+            });
+        });
+    });
+}
+function id(v){
+    if(v==null)return '';
+    if(typeof v!=='object')return String(v);
+    if(v.value!==undefined&&v.value!==v)return id(v.value);
+    if(v.low!=null)return v.high?String(v.high)+':'+String(v.low):String(v.low>>>0);
+    return '';
+}
+
 class Artwork {
-    constructor(){this.revision=0;this.ticket=0;this.cover=null}
+    constructor(){this.revision=0;this.request=0;this.ticket=0;this.cover=null}
+    file(path,tid){
+        const name=localName(path);
+        if(!name||this.pendingFile===name)return;
+        if(this.cover&&name===this.loadedFile)return;
+        this.pendingFile=name;
+        const request=++this.request;
+        readLocal(name,b=>{
+            if(this.request!==request)return;
+            this.pendingFile='';
+            if(b){this.loadedFile=name;this.feed({trackId:tid,coverArt:b})}
+        });
+    }
     clear(){
-        this.ticket++;this.revision++;this.cover=null;this.packet=null;this.last=null;
+        this.request++;this.pendingFile='';this.loadedFile='';
+        this.ticket++;this.revision++;this.cover=null;this.packet=null;this.last=null;this.bad=false;
     }
     track(v,title,artist){
         const key=JSON.stringify([title,artist]), tid=id(v.trackId);
-        if(key!==this.key || (tid && tid!==this.tid)){
+        if(key!==this.key || (tid && this.tid && tid!==this.tid)){
             const early=this.early;
             this.clear();
             this.key=key;this.tid=tid;this.early=null;
-            if(early && early.tid===tid && Date.now()-early.when<2500)this.decode(early.bytes);
-        }
+            if(early && (!tid||!early.tid||early.tid===tid) && Date.now()-early.when<3500)this.decode(early.bytes);
+        }else if(tid)this.tid=tid;
     }
     feed(v){
-        if(!v || (v.sink!==undefined && v.sink!==0 && v.sink!=='FRONT'))return;
-        const b=bytes(v.coverArt||v.image||v.bytes||v.data||v.imageData||v.binaryData||v.picture||v);
-        if(!b||!b.length){if(v.totalSize===0)this.clear();return}
-        const total=v.totalSize||b.length, off=v.offset==null?0:v.offset, tid=id(v.trackId);
+        if(!v)return;
+        const uri=v.coverArtUri||v.coverArtURL||v.coverArtUrl||v.coverArtPath||v.coverPath||v.artworkUri||v.imageUri||v.uri||v.filePath||v.path||v.coverArt;
+        const file=uri&&typeof uri==='object'?uri.stringValue||uri.uri||uri.path:uri;
+        const src=v.coverArt||v.image||v.bytes||v.data||v.imageData||v.binaryData||v.picture;
+        if(localName(file)&&(!src||src===uri||!src.length))return this.file(file,v.trackId);
+        const b=bytes(src||v);
+        if(!b||!b.length)return;
+        const total=Number(id(v.totalSize))||b.length, off=v.offset==null?0:Number(id(v.offset)), tid=id(v.trackId);
         if(!Number.isInteger(off)||!Number.isInteger(total)||total>LIMIT||off<0||off+b.length>total)return;
         let payload=b;
         if(total!==b.length){
@@ -112,17 +178,19 @@ class Artwork {
     }
     decode(b){
         if(this.last && this.last.equals(b))return;
+        this.request++;this.pendingFile='';
         this.last=b;const ticket=++this.ticket;
-        const publish=cover=>{if(this.ticket===ticket){this.cover=cover;this.revision++}};
+        const publish=cover=>{if(this.ticket===ticket){if(!cover){this.last=null;this.bad=true;return}this.bad=false;this.cover=cover;this.revision++}};
         setImmediate(()=>{
             if(this.ticket!==ticket)return;
             try{
                 if(b[0]===137)return png(b,publish);
                 if(b[0]!==255||b[1]!==216)return publish(null);
-                const image=require('./g20_jpeg')(b,{useTArray:true,maxResolutionInMP:1,maxMemoryUsageInMB:24,tolerantDecoding:false});
+                const image=require('./g20_jpeg')(b,{useTArray:true,maxResolutionInMP:2,maxMemoryUsageInMB:32,tolerantDecoding:true});
                 publish(square(image));
             }catch(_){publish(null)}
         });
     }
 }
+Artwork.id=id;
 module.exports=Artwork;

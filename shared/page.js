@@ -119,9 +119,18 @@ class Page {
      */
     chooseLayout(key, v) {
         const scr = this.hud.screen;
+        const apply = () => {
+            const same = this.get(key) === v;
+            const resume = /^g20_/.test(v) && this.item('g20View') && this.get('g20View') === 'bc' && key === this.lookKey();
+            this.set(key, v);
+            // Returning from OEM BC should also work when the selected card
+            // is already the saved one. Never take over an inactive mode.
+            if (resume) this.set('g20View', 'map');
+            else if (same && /^g20_/.test(v) && key === this.lookKey() && this.shownName() === 'off') this.hud._rebuild();
+        };
         if (v === 'off' || !scr || !scr.otherOn()) {
             if (scr) scr.release();
-            this.set(key, v);
+            apply();
             return;
         }
         const cluster = this.cfg.what === 'cluster';
@@ -131,7 +140,7 @@ class Page {
                 ? ['A cluster theme and the HUD can\'t show at the same time.', 'Turn HUD Widgets off so ' + this.layoutName(v) + ' shows?']
                 : ['The HUD and a cluster theme can\'t show at the same time.', 'Turn the cluster theme off so ' + this.layoutName(v) + ' shows?'],
             yes: cluster ? 'Turn HUD off' : 'Turn theme off',
-            run: () => { scr.claim(); this.set(key, v); },
+            run: () => { scr.claim(); apply(); },
         };
         this.kick();
     }
@@ -155,10 +164,11 @@ class Page {
         cv.clear(C.bg);
         cv.gradientRect(0, 0, W, h, [[0, C.glow], [0.55, '#070a10'], [1, C.bg]]);
         const on = this.hud.activeName && this.hud.activeName !== 'off';
+        const waiting = !on && this.cfg.what === 'cluster' && this.hud.client && !this.hud.client.ready;
         const dd = this.hud.car && this.hud.car.data(), demo = dd && dd.demo;
         G.frame(cv, this.theme(), [], -1, [
             demo ? { text: dd.demoShow ? 'DEMO' : 'DEMO DATA', color: '#ffb020' } : null,
-            { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
+            { text: on ? 'ON THE ' + this.cfg.what.toUpperCase() : waiting ? 'CONNECTING' : this.cfg.what.toUpperCase() + ' OFF', color: on ? '#3ddc84' : C.dim },
         ]);
         // the page under an open list takes no taps: the list (and a tap beside it to close) does
         const target = cv.target;
@@ -246,7 +256,8 @@ class Page {
         // right: name, tag line, the drive modes side by side
         const rx = px + pw + 28, rw = CR - rx;
         cv.text(this.layoutName(shown), rx, py + 32, 34, '#ffffff', { font: 'bold', literal: true });
-        cv.text(this.yieldNote() || this.tag(shown), rx, py + 58, 17, this.yieldNote() ? '#e0a340' : C.dim, { literal: true });
+        const help = this.yieldNote() || (shown === 'off' && this.hud.g20OffReason ? this.hud.g20OffReason() : '');
+        cv.text(help || this.tag(shown), rx, py + 58, 17, help ? '#e0a340' : C.dim, { literal: true });
         const y = this.toggleRow(cv, rx, py + 72, rw, 'Change with the drive mode', 'byMode', 46);
         if (this.get('byMode') === true) {
             // five cells on a plug-in hybrid: narrower, the one the car is in lit instead of "· now"
@@ -521,7 +532,7 @@ class Page {
         y += 54;
         note(cv, CX, y + 26, [
             'BC kurz drücken für Karte, Musik, Dashboard und G-Meter. Langes Drücken wechselt die Ansicht nicht.',
-            'Das Dashboard verbindet Karte und Musik. BMW Original beendet das G20-Design.',
+            this.hud.g20Media ? this.hud.g20Media.status() : 'Das Dashboard verbindet Karte und Musik. BMW Original beendet das G20-Design.',
             'Needs robertnisipeanu\'s Maps on cluster (its waze-on-cluster part 0.14.5 or newer)',
             'with cluster-render 0.8.2 or newer.',
             'Choose the navigation app on your phone.',
