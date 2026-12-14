@@ -2,7 +2,7 @@
   "id": "cluster_themes",
   "title": "Cluster Themes",
   "description": "Redraws the instrument cluster: GT3 race dash, M-style, M view, Vector (with a music panel), Sport, Minimal, Track, Drag, Rally, Retro 80s, Cruise, Dyno (BMW-coloured readout tiles) or Ribbon (with holiday editions), with shift lights, boost, temps, tyres, a G-meter and a 0-60 timer",
-  "version": "0.19.19",
+  "version": "0.19.20",
   "maxDiskUsage": 67108864,
   "vendor": "custom",
   "loggingId": "OAC1",
@@ -39,6 +39,7 @@
     "bild.js",
     "bild_etc2.js",
     "g20_art.js",
+    "g20_media.js",
     "g20_jpeg.js",
     "g20_plate.js",
     "g20_matte.js"
@@ -94,9 +95,16 @@
     "de.bmw.infotainment.hmi.hmimediastate.HmiMediaState": {
       "_instances": "HMI_CID",
       "playerMetadata": "rs",
+      "mainMenuMetadata": "rs",
       "trackProgress": "rs",
       "coverArt": "rs",
       "_optional": "now playing, progress and optional album art in Vector and G20"
+    },
+    "de.bmw.infotainment.entertainment.mediaplayer.MediaPlayer": {
+      "_instances": "*",
+      "_optional": "Use the active media player's track title, artist and artwork for the G20 music view",
+      "currentItemMetadata": "rs",
+      "playerState": "rs"
     },
     "de.bmw.infotainment.vehicle.TPMS": {
       "statusTyrePressure": "rs",
@@ -2108,6 +2116,7 @@
     }
   ],
   "config": {
+    "g20Media": true,
     "target": "panel",
     "statusName": "Cluster",
     "socketPath": "/dev/shm/cluster-render/render.sock",
