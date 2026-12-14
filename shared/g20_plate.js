@@ -13,11 +13,47 @@ function unpack(s, len) {
     return b;
 }
 const { mapAlpha } = require('./g20_matte');
+// The six Gallery assets share one diagonal. Host straight from the map
+// layer, with the same scale on both axes. Preserve the lower route cursor.
+const GALLERY=[288,150,1632,480];
 function viewport(r) {
     if(r.w!==1088||r.h!==480)throw Error('G20 map dimensions');
-    r.src_w=1088;r.src_h=480;r.src_x=0;r.src_y=0;
+    if(r.x===604&&r.y===150){
+        r.x=GALLERY[0];r.y=GALLERY[1];r.w=GALLERY[2];r.h=GALLERY[3];
+        r.src_w=1088;r.src_h=320;r.src_x=0;r.src_y=110;
+    }else{
+        r.src_w=1088;r.src_h=480;r.src_x=0;r.src_y=0;
+    }
     return r;
 }
+// All coordinates are in panel space. The left edge follows the back
+// edge of the speed ribbon. Keep the 0 and 260 ticks, footer and top slot.
+function galleryWindow(pix,r,legacy){
+    const bounds=legacy?[416,120,1088,480]:GALLERY;
+    if(!legacy&&[r.x,r.y,r.w,r.h].join(',')!==bounds.join(','))throw Error('G20 gallery viewport');
+    const x0=bounds[0],y0=bounds[1],w=bounds[2],h=bounds[3];
+    let mask=galleryMask;
+    if(!mask||mask.length!==w*h){
+        mask=galleryMask=Buffer.alloc(w*h);
+        for(let v=0;v<h;v++){
+            const y=y0+v,edge=286+(y-142)*.989;
+            const top=ease(v/33),bottom=ease((y0+h-1-y)/44);
+            const left=Math.max(x0,edge);
+            for(let u=0;u<w;u++){
+                const x=x0+u;
+                const foot=1-ease((y-550)/62)*ease((240-Math.abs(x-960))/106);
+                mask[v*w+u]=Math.round(255*top*bottom*foot*ease((x-left)/49)*ease((w-1-u)/35));
+            }
+        }
+    }
+    for(let v=0;v<h;v++){
+        let o=4*((v+y0)*W+x0)+3;
+        for(let u=0;u<w;u++,o+=4){
+            pix[o]=255-mask[v*w+u];
+        }
+    }
+}
+let galleryMask;
 function markName(h) {
     const opt=h.setting('g20Mark');
     if(opt==='modell')return h.setting('badge')==='318i'&&h.setting('badgeBMW')===true?'bmw318i':'318i';
@@ -31,7 +67,7 @@ function ink(b,o,opacity,gray){
 }
 function applyMark(pix,mark,name) {
     if(name==='aus')return;
-    if(!mark || mark.x<0||mark.y<150||mark.x+mark.w>W||mark.y+mark.h>H)throw Error('G20 badge');
+    if(!mark || mark.x<0 || mark.y<0 || (mark.y<150&&mark.x+mark.w>730) || mark.x+mark.w>W || mark.y+mark.h>H)throw Error('G20 badge');
     const buf=unpack(mark.buf[name],mark.w*mark.h*4);
     for(let i=0;i<buf.length/4;i++){
         const o=((mark.y+Math.floor(i/mark.w))*W+mark.x+i%mark.w)*4;
@@ -91,49 +127,122 @@ function useType(spec,pix,map) {
     }
     return t;
 }
+// The standard 3 Series Drive face puts both scales inside the outer
+// rails. Sport uses the same geometry, including the live RPM track.
+function driveFinish(pix,sport){
+    // Recolour the bevel only once per plate load, retaining the fine
+    // mesh and white specular highlights. Keep redline markings red.
+    for(let y=55;y<646;y++){
+        if(!sport&&y>=155)break;
+        const end=sport?960:260;
+        for(let side=0;side<2;side++)for(let u=0;u<end;u++){
+            const i=4*(W*y+(side?1919-u:u));
+            const r=pix[i],g=pix[i+1],b=pix[i+2];
+            if(side&&y<155&&u<260-(y-72)*.89&&r>g+15){
+                pix[i]=Math.min(r,g+3);pix[i+1]=g;pix[i+2]=Math.min(b,g+3);
+                continue;
+            }
+            if(sport&&b>r){
+                const d=b-r;
+                pix[i]=b;
+                pix[i+1]=Math.max(0,Math.min(255,r+(g-r)*.29+d*.13));
+                pix[i+2]=Math.min(255,r+d*.22);
+            }
+        }
+    }
+}
+function driveGlyph(item,h){
+    const a=unpack(item.data,item.w*h),w=item.w,mask=Buffer.from(a);
+    // Keep the measured upright outlines, with a small increase in weight
+    // at panel resolution for contrast over the live map.
+    for(let i=w;i<a.length-w;i++)if(i%w&&i%w!==w-1){
+        const edge=Math.max(a[i-w],a[i+w],a[i-1],a[i+1]);
+        if(edge>a[i])mask[i]+=Math.round((edge-a[i])*.66);
+    }
+    return {w,mask,edge:unpack(item.edge,w*h)};
+}
+function sideUnit(unit,edge){
+    let l=160,r=0;
+    for(let i=0;i<unit.length;i++)if(unit[i]){l=Math.min(l,i%160);r=Math.max(r,i%160)}
+    return {unit,edge,l:Math.max(0,l-3),w:Math.min(160,r+4)-Math.max(0,l-3)};
+}
+function writeUnit(b,p,x){
+    const t=p.inlineUnit,offset=p.a.h-44;
+    for(let j=0;j<56&&j+offset<p.a.h;j++){
+        for(let u=0;u<t.w;u++){
+            const i=160*j+t.l+u,o=4*((j+offset)*p.a.w+x+u);
+            if(t.edge[i])ink(b.buf,o,t.edge[i],12);
+            if(t.unit[i])ink(b.buf,o,t.unit[i],245);
+        }
+    }
+}
 function load(host, x) {
     const w = x.w;
     if (!/^g20_(m_fi|(comfort|eco|sport|plus|ecoindividual|sportindividual|comfortpower)_(drive|focus|gallery|reduziert))$/.test(w.asset) ||
         w.w !== W || w.h !== H || w.x !== 0 || w.y !== 0 || w.own !== true) throw Error('G20 invalid geometry');
-    const spec = source.json('g20/' + w.asset + '.json');
-    if (spec.id !== w.asset) throw Error('G20 plate unavailable');
+    const drive=/_drive$/.test(w.asset);
+    const sportDrive=drive&&/^g20_(sport|plus)/.test(w.asset);
+    const template=sportDrive?'g20_comfort_drive':w.asset;
+    const spec = source.json('g20/' + template + '.json');
+    if (spec.id !== template) throw Error('G20 plate unavailable');
     const view=host.setting('g20View')||'map';
     const live=!!(w.hole&&(view==='map'||view==='dash')&&host.setting('mapUp')===true);
     const map=view!=='map'||live;
     const pix = Buffer.alloc(BYTES);
     unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
-    const type=useType(spec,pix,map);
+    const gallery=live&&/_gallery$/.test(w.asset);
+    const type=drive?null:useType(spec,pix,map);
+    if(drive)driveFinish(pix,sportDrive);
     extendWings(pix,w.asset);
     // The original artwork includes a static mode caption. Always clear it, even in OEM mode.
     if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
-    if (live) {
+    if(gallery){
+        galleryWindow(pix,host.mapRect,host.waze&&host.waze.hostMode===false);
+    }else if (live) {
         const r = host.mapRect;
         if (!r || r.x < 0 || r.y < 0 || r.x+r.w > W || r.y+r.h > PLATE_H) throw Error('G20 map geometry');
         if([r.x,r.y,r.w,r.h].join(',')!==spec.plan.hole.join(','))throw Error('G20 map mismatch');
         windowMask(pix,r,spec.plan);
     }
     const style=markName(host);
-    applyMark(pix,map?spec.mark.nav:spec.mark.idle,style);
-    const base=map&&spec.mapSpeed?spec.mapSpeed:spec.speed;
+    const mark=gallery?Object.assign({},spec.mark.nav,{x:90,y:78}):map?spec.mark.nav:spec.mark.idle;
+    applyMark(pix,mark,style);
+    const base=(drive||map)&&spec.mapSpeed?spec.mapSpeed:spec.speed;
     const a=Object.assign({},base,type&&type.speeds[base.w+'x'+base.h]);
-    const unit = unpack(spec.unit,160*56);
-    if(map)inkOutline(pix,4*((a.y+(a.h>>1))*W+a.x-80),unpack(spec.unitEdge,160*56),160,56,W);
-    for(let i=0;i<unit.length;i++){
-        const off = 4*((a.y+(a.h>>1)+Math.floor(i/160))*W+a.x-80+(i%160));
-        if(unit[i])ink(pix,off,unit[i],245);
+    const focusSide=map&&/^g20_(sport|sportindividual|plus)_focus$/.test(w.asset);
+    if(focusSide){a.x=662;a.w=196}
+    const unit=unpack(spec.unit,160*56);
+    const unitEdge=map||drive?unpack(spec.unitEdge,160*56):null;
+    let inlineUnit=null;
+    if(drive||gallery){
+        inlineUnit=sideUnit(unit,unitEdge);
+        a.x=gallery?183:531;a.y=gallery?416:317;
+        a.w+=inlineUnit.w+8;
+        if(a.w%2)a.w++;
+    }else{
+        if(map)inkOutline(pix,4*((a.y+(a.h>>1))*W+a.x-80),unitEdge,160,56,W);
+        for(let i=0;i<unit.length;i++){
+            const off = 4*((a.y+(a.h>>1)+Math.floor(i/160))*W+a.x-80+(i%160));
+            if(unit[i])ink(pix,off,unit[i],245);
+        }
     }
-    const glyphs = a.glyphs.map(item => ({ w:item.w, mask:unpack(item.data, item.w*a.h),edge:map?unpack(item.edge,item.w*a.h):null }));
+    const glyphs=a.glyphs.map(item=>drive?driveGlyph(item,a.h):{
+        w:item.w, mask:unpack(item.data,item.w*a.h),edge:map?unpack(item.edge,item.w*a.h):null
+    });
     let shift=null;
     if(spec.shift && (map||!/_focus$/.test(w.asset))){
         const g=Object.assign({},spec.shift,type&&type.gears[w.asset==='g20_m_fi'?'m':'base']),atlas={};
+        if(focusSide)g.x=1258;
+        if(drive){g.x=1430;g.y=317}
         for(const letter in g.glyphs){
             const item=g.glyphs[letter],length=g.h*item.w;
-            atlas[letter]={w:item.w,mask:unpack(item.data,length),edge:map?unpack(item.edge,length):null}
+            atlas[letter]=drive?driveGlyph(item,g.h):{w:item.w,mask:unpack(item.data,length),edge:map?unpack(item.edge,length):null};
         }
         shift={pix,a:g,glyphs:atlas,showDNumber:spec.showDNumber,tone:palette(w.asset,true)[1]};
     }
+    const rails=drive?spec.rails.map(rail=>Object.assign({},rail,{drive:true,rgb:palette(w.asset,false)[1]})):spec.rails;
     const lower=host.setting('g20NativeStrip')===true?null:makeSill(pix,w.asset);
-    return { pix, lower, tone:palette(w.asset,false)[1], asset:w.asset, a, map, live, view, style, glyphs, shift, rails:spec.rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
+    return { pix, lower, inlineUnit, gallery, tone:palette(w.asset,false)[1], asset:w.asset, a, map, live, view, style, glyphs, shift, rails, last:[], value:null, blank:false, started:false, readoutKey:null, readoutAt:0 };
 }
 function pos(axis, v) {
     if (!finite(v) || v < 0) return null;
@@ -426,9 +535,15 @@ function extendWings(pix,asset){
             const light=ease((y-116)/275)*ease((646-y)/100);
             const band=17+Math.abs(325-y)*.51;
             const width=y<150?730:234;
+            const start=4*(W*y+(side?W-57:56));
+            const rim=pix[start+3]!==0;
             for(let u=0;u<width;u++){
                 const i=4*(W*y+(side?W-1-u:u));
-                if(!pix[i+3])pix.writeUInt32LE(0xff000000,i);
+                if(!pix[i+3]&&u<56&&rim){
+                    const weight=.52+.48*ease(u/56);
+                    for(let k=0;k<3;k++)pix[i+k]=Math.round(pix[start+k]*weight);
+                    pix[i+3]=255;
+                }else if(!pix[i+3])pix.writeUInt32LE(0xff000000,i);
                 else pix[i+3]=255;
                 if(u>=234||!light)continue;
                 const f=light*ease(1-u/234)*(.098+.10*ease(1-Math.abs(u-band)/84));
@@ -485,7 +600,7 @@ function number(p, speed) {
     const a=p.a, digits=String(speed).split('').map(v=>p.glyphs[v]);
     const b=box(p.pix,a.x-(a.w>>1),a.y-(a.h>>1),a.w,a.h);
     const width=digits.reduce((n,g)=>n+g.w+a.gap,0)-a.gap;
-    let dx=Math.floor((a.w-width)/2);
+    let dx=Math.floor((a.w-width-(p.inlineUnit?p.inlineUnit.w+8:0))/2);
     if(dx<0) throw Error('G20 speed does not fit');
     const face=p.face||(p.face=Array.from({length:a.h},(_,y)=>{
         const k=.095*ease((y/a.h-.51)/.43);
@@ -504,6 +619,7 @@ function number(p, speed) {
         }
         dx+=g.w+a.gap;
     });
+    if(p.inlineUnit)writeUnit(b,p,dx-a.gap+8);
     return b;
 }
 function movement(p, rail, from, to) {
@@ -519,12 +635,22 @@ function movement(p, rail, from, to) {
     if(to==null)return b;
     for(let i=Math.max(y,to-2);i<=end;i++){
         const row=rail.spans[i-rail.start],f=Math.min(1, Math.max(0,(i-to)/51)),edge=Math.abs(i-to)<=2;
+        // A narrow white pointer and a translucent band keep the ticks
+        // visible, including the red zone at the top of the right rail.
+        const level=rail.drive?1-.56*ease((i-to)/Math.max(1,rail.end-to)):1;
+        const shine=rail.drive ? .79*ease(1-f):0;
         for(let x=row[0];x<=row[1];x++){
             const o=((i-y)*w+x-left)*4;
             if(!b.buf[o+3])continue;
             for(let k=0;k<3;k++){
                 const val=(1-f)*255+f*rail.rgb[k];
-                b.buf[o+k]=edge?255:Math.round(b.buf[o+k]*.23+val*.77);
+                const original=b.buf[o+k];
+                if(rail.drive){
+                    const light=rail.rgb[k]*level;
+                    const tint=light+shine*(255-light);
+                    const weight=.41+.28*(1-original/255);
+                    b.buf[o+k]=edge?255:Math.round(original+(tint-original)*weight);
+                }else b.buf[o+k]=edge?255:Math.round(original*.23+val*.77);
             }
         }
     }
@@ -633,46 +759,57 @@ function musicNote(u,v){
     const a=v-.19+.24*l,b=v-.112+.24*r;
     return beam||stem||l*l+1.6*a*a<.0147||r*r+1.6*b*b<.0147;
 }
-function sleeve(q,art,mid,top,n,reveal,light,tone){
-    const left=Math.round(mid-(n+reveal)*.5),radius=.085*n;
-    const cx=left+n*.49+reveal,cy=top+n/2,r=n*.477;
-    const col=[0,0,0],glint=[211,224,255];
-    // Pressed vinyl, with two opposing highlights and a fine outer lip.
-    for(let y=Math.floor(cy-r-1);y<=cy+r+1;y++)for(let x=left+n-11;x<=cx+r+1;x++){
-        const a=x+.5-cx,b=y+.5-cy,d=Math.sqrt(a*a+b*b),f=d/r;
-        if(d>r+.5)continue;
-        const l=(a*.61-b*.792)/Math.max(1,d);
-        const sheen=Math.pow(l*l,4);
-        const groove=.5+.5*Math.cos(d*2.37);
-        const band=(f>.61&&f<.64)||(f>.83&&f<.845);
-        const rim=.62*ease(1-Math.abs(r-d-1)/1.4);
-        const lift=.034+.29*sheen+.04*groove+.10*sheen*groove+rim;
-        for(let k=0;k<3;k++)col[k]=Math.min(255,(band ? .56 : 1)*(glint[k]*lift+.045*tone[k]));
-        if(f<.35)for(let k=0;k<3;k++)col[k]=light[1][k]*(.58+.35*sheen);
-        blend(q,x,y,col,sat(r+.5-d));
+function artPixel(art,u,v,out){
+    const x=sat(u)*(art.size-1),y=sat(v)*(art.size-1);
+    const x0=Math.floor(x),y0=Math.floor(y),fx=x-x0,fy=y-y0;
+    const i=4*(y0*art.size+x0),r=x0<art.size-1?4:0,d=y0<art.size-1?4*art.size:0;
+    const b=art.rgba;
+    for(let k=0;k<3;k++){
+        const a=b[i+k]*(1-fx)+b[i+r+k]*fx;
+        out[k]=a*(1-fy)+(b[i+d+k]*(1-fx)+b[i+r+d+k]*fx)*fy;
     }
-    // A slim contact shadow falls across the record at the sleeve's edge.
-    for(let j=0;j<n;j++)for(let i=0;i<13;i++)
-        blend(q,left+n+i,top+j,[0,0,0],.85*ease(1-i/13)*ease(j/18)*ease((n-j)/18));
-    for(let j=0;j<n;j++)for(let i=0;i<n;i++){
-        const a=roundMask(i,j,n,n,radius);
-        if(!a)continue;
-        if(art){
-            const s=4*(Math.floor((j+.5)*art.size/n)*art.size+Math.floor((i+.5)*art.size/n));
-            col[0]=art.rgba[s];col[1]=art.rgba[s+1];col[2]=art.rgba[s+2];
-        }else{
-            const u=(i+.5)/n-.5,v=(j+.5)/n-.5;
-            const fall=ease(.45+v+.28*u),curve=ease(.66+v+.44*u+.22*Math.sin(5*u));
-            const wave=.21*ease(1-Math.abs(v+.41*u-.12)/.12);
-            const note=musicNote(u,v);
-            for(let k=0;k<3;k++){
-                const base=light[0][k]+(light[1][k]-light[0][k])*fall;
-                col[k]=note?252:Math.min(255,base*(1-.82*curve)+light[3][k]*.72*curve+tone[k]*wave);
-            }
+}
+// Dashboard uses a square miniature. The missing-image symbol is painted
+// on the same gradient and cleared when a different track arrives.
+function thumbnail(q,art,left,top,n,light,tone){
+    const col=[0,0,0];
+    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
+        const u=(x+.5)/n,v=(y+.5)/n;
+        if(art)artPixel(art,u,v,col);
+        else{
+            const f=ease(v+.2*u);
+            for(let k=0;k<3;k++)col[k]=musicNote(u-.5,v-.5)?250:light[0][k]*(1-f)+tone[k]*f;
         }
-        blend(q,left+i,top+j,col,a);
-        const edge=a*(1-roundMask(i-1,j-1,n-2,n-2,radius-1));
-        if(edge)blend(q,left+i,top+j,WHITE,edge*(.47-.32*j/n));
+        blend(q,left+x,top+y,col,roundMask(x,y,n,n,n*.09));
+    }
+}
+// Every full music page has one 382x375 panel. Sample the square cover
+// with an isotropic transform. Changing modes only changes the underglow.
+function panorama(q,art,light){
+    const w=q.rect.w,mid=w/2,col=[0,0,0];
+    for(let y=0;y<375;y++){
+        const v=sat(y/228),dy=(y-122)/197;
+        const top=ease(y/39),bottom=ease((292-y)/126);
+        const shade=ease((y-112)/134)*ease((292-y)/88)*.90;
+        const f=ease(y/37)*ease((375-y)/60)*.52;
+        const l=light[0].map((c,k)=>c*(1-v)+v*light[2][k]);
+        const r=light[1].map((c,k)=>c*(1-v)+v*light[3][k]);
+        for(let x=0;x<w;x++){
+            const u=(x+.5)/w,dx=u*2-1;
+            const margin=Math.min(x+.5,w-x-.5);
+            const glow=ease(1-Math.sqrt(.83*dx*dx+.80*dy*dy));
+            for(let k=0;k<3;k++)col[k]=l[k]*(1-u)+r[k]*u;
+            blend(q,x,y,col,f*glow*ease(margin/52));
+            if(y>=292)continue;
+            const side=ease(margin/64);
+            if(art){
+                artPixel(art,u,.157+(y+.5)/w,col);
+                blend(q,x,y,col,top*bottom*side);
+            }else if(musicNote((x-mid)/216,(y-111)/216)){
+                blend(q,x,y,WHITE,.98);
+            }
+            blend(q,x,y,[6,9,25],shade*side);
+        }
     }
 }
 function timeline(q,x,y,w,pct,tint){
@@ -701,19 +838,18 @@ function musicTitle(q,title,artist,w){
     }
     const artistText=fit(artist,small,room);
     if(pivot>=0){
-        label(q,0,220,w,31,full.slice(0,pivot),small,WHITE);
-        label(q,0,250,w,31,full.slice(pivot+1),small,WHITE);
-        label(q,0,281,w,31,artistText,small,[187,197,216]);
+        label(q,0,209,w,31,full.slice(0,pivot),small,WHITE);
+        label(q,0,239,w,31,full.slice(pivot+1),small,WHITE);
+        label(q,0,270,w,31,artistText,small,[187,197,216]);
     }else{
         const f=width(full,big)<=room?big:small;
-        label(q,0,(f===big?228:234)+(artist?0:12),w,42,fit(title,f,room),f,WHITE);
-        label(q,0,271,w,31,artistText,small,[205,214,228]);
+        label(q,0,(f===big?218:224)+(artist?0:12),w,42,fit(title,f,room),f,WHITE);
+        label(q,0,262,w,31,artistText,small,[205,214,228]);
     }
 }
 function musicPanel(host,p,meta,art){
     const dash=p.view==='dash';
-    const left=p.a.x+p.a.w/2,right=p.shift?p.shift.a.x-p.shift.a.w/2:1200;
-    const w=dash?408:2*Math.min(204,Math.floor(960-left-6),Math.floor(right-960-6));
+    const w=dash?408:382;
     const tint=palette(p.asset,false)[1],mid=w/2;
     const key=JSON.stringify([meta[0],meta[1],meta[5],dash,w,finite(meta[2])]);
     if(!p.musicBase||p.musicBase.key!==key){
@@ -730,28 +866,14 @@ function musicPanel(host,p,meta,art){
                 const rim=a*(1-roundMask(x-1,y-1,w-2,126,25));
                 if(rim)blend(q,x,y,WHITE,rim*(.42-.30*g));
             }
-            sleeve(q,art,78,13,102,29,light,tint);
+            thumbnail(q,art,30,13,102,light,tint);
             const row=(s,y,font,color)=>overlay(q,154,y,240,42,
                 textRaster.drawText(240,42,fit(s,font,235),{font,color:color.concat(255),align:'left'}));
             const font=textRaster.measure(title,'v_title',0)<=235?'v_title':'v_artist';
             row(title,font==='v_title'?11:17,font,WHITE);
             row(artist,55,'v_artist',[211,219,232]);
         }else{
-            // A broad, feathered reflection carries the sleeve colours into the dial.
-            for(let y=0;y<375;y++){
-                const v=ease(y/212),fade=ease(y/43)*ease((375-y)/174);
-                const l=light[0].map((c,k)=>c*(1-v)+v*light[2][k]);
-                const r=light[1].map((c,k)=>c*(1-v)+v*light[3][k]);
-                for(let x=0;x<w;x++){
-                    const u=x/w,dx=Math.abs(x-mid+.5);
-                    const soft=fade*ease((mid-dx)/Math.max(32,mid-98));
-                    const glow=.72*ease(1-Math.abs(y-122)/224)+.19;
-                    for(let k=0;k<3;k++)col[k]=Math.min(255,glow*(l[k]*(1-u)+r[k]*u)+.09*tint[k]);
-                    blend(q,x,y,col,soft*.89);
-                }
-            }
-            const n=214,reveal=Math.min(78,w-n-24);
-            sleeve(q,art,mid,5,n,reveal,light,tint);
+            panorama(q,art,light);
             musicTitle(q,title,artist,w);
         }
         p.musicBase={key,rect:q.rect,buf:q.buf,hue:light[0]};
@@ -760,9 +882,9 @@ function musicPanel(host,p,meta,art){
     const pct=meta[0]?meta[2]:null;
     if(dash)timeline(q,155,100,229,pct,p.musicBase.hue);
     else if(finite(pct)){
-        const margin=Math.max(16,mid-167);
-        timeline(q,margin,319,w-2*margin,pct,p.musicBase.hue);
-        [meta[3],meta[4]].forEach((s,i)=>figures(q,p,i?w-margin:margin,338,s,19,[212,220,232],i?'right':'left'));
+        const margin=Math.max(16,mid-160);
+        timeline(q,margin,313,w-2*margin,pct,p.musicBase.hue);
+        [meta[3],meta[4]].forEach((s,i)=>figures(q,p,i?w-margin:margin,332,s,19,[212,220,232],i?'right':'left'));
     }
     return q;
 }
@@ -1041,6 +1163,7 @@ void main(){
     float side=smoothstep(.25,.36,x);
     float clearReadouts=smoothstep(.70,.77,x)+smoothstep(.65,.78,y);
     float mask=gate*side*min(1.0,clearReadouts)*smoothstep(.01,.13,y);
+    if(pos.x<370.0&&pos.y>350.0&&pos.y<487.0)mask=0.0;
     float d=x-(.14+1.23*t)+.39*abs(y-.46);
     float beam=1.0-smoothstep(.003,.018,abs(d));
     float wake=smoothstep(-.40,-.02,d)*(1.0-smoothstep(.0,.12,d));
