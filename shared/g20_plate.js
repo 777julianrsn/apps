@@ -71,6 +71,26 @@ function inkOutline(b,offset,mask,w,h,pitch) {
         ink(b,offset+4*(y*pitch+x),mask[i],12)
     }
 }
+// The dial overlays use their original plate coordinates. These are small
+// pre-rendered masks so changing a mode needs no font rasterizer.
+let instrumentType,dialAtlas;
+function useType(spec,pix,map) {
+    const t=instrumentType||(instrumentType=source.json('g20/type.json'));
+    if(!t||!t.dials)return null;
+    const patch=t.dials[spec.id+(map&&spec.mapBase?'.map':'')];
+    if(patch){
+        const src=dialAtlas||(dialAtlas=unpack(t.atlas,t.bytes));
+        patch.forEach(r=>{
+            let cursor=r[4];
+            for(let y=r[1];y<r[1]+r[3];y++){
+                const next=cursor+r[2]*4;
+                src.copy(pix,(y*W+r[0])*4,cursor,next);
+                cursor=next;
+            }
+        });
+    }
+    return t;
+}
 function load(host, x) {
     const w = x.w;
     if (!/^g20_(m_fi|(comfort|eco|sport|plus|ecoindividual|sportindividual|comfortpower)_(drive|focus|gallery|reduziert))$/.test(w.asset) ||
@@ -82,8 +102,8 @@ function load(host, x) {
     const map=view!=='map'||live;
     const pix = Buffer.alloc(BYTES);
     unpack(map && spec.mapBase || spec.rgba, PLATE_BYTES).copy(pix);
+    const type=useType(spec,pix,map);
     extendWings(pix,w.asset);
-    finishScales(pix,w.asset);
     // The original artwork includes a static mode caption. Always clear it, even in OEM mode.
     if (w.asset !== 'g20_m_fi') eraseDesignMode(pix);
     if (live) {
@@ -94,7 +114,8 @@ function load(host, x) {
     }
     const style=markName(host);
     applyMark(pix,map?spec.mark.nav:spec.mark.idle,style);
-    const a = map && spec.mapSpeed ? spec.mapSpeed : spec.speed;
+    const base=map&&spec.mapSpeed?spec.mapSpeed:spec.speed;
+    const a=Object.assign({},base,type&&type.speeds[base.w+'x'+base.h]);
     const unit = unpack(spec.unit,160*56);
     if(map)inkOutline(pix,4*((a.y+(a.h>>1))*W+a.x-80),unpack(spec.unitEdge,160*56),160,56,W);
     for(let i=0;i<unit.length;i++){
@@ -104,7 +125,7 @@ function load(host, x) {
     const glyphs = a.glyphs.map(item => ({ w:item.w, mask:unpack(item.data, item.w*a.h),edge:map?unpack(item.edge,item.w*a.h):null }));
     let shift=null;
     if(spec.shift && (map||!/_focus$/.test(w.asset))){
-        const g=spec.shift,atlas={};
+        const g=Object.assign({},spec.shift,type&&type.gears[w.asset==='g20_m_fi'?'m':'base']),atlas={};
         for(const letter in g.glyphs){
             const item=g.glyphs[letter],length=g.h*item.w;
             atlas[letter]={w:item.w,mask:unpack(item.data,length),edge:map?unpack(item.edge,length):null}
@@ -305,7 +326,7 @@ function strip(w,origin){
 function smallDigit(p,ch,h){
     const cache=p.numbers||(p.numbers={}),key=ch+h;
     if(cache[key])return cache[key];
-    const g=p.glyphs[ch],w=g?Math.round(.64*h):Math.ceil(h*('+-'.includes(ch) ? .64 : .19));
+    const g=p.glyphs[ch],w=g?Math.round(.68*h):Math.ceil(h*('+-'.includes(ch) ? .64 : .19));
     const a=Buffer.alloc(w*h);
     if(g){
         let l=g.w,r=0,t=p.a.h,b=0;
@@ -322,7 +343,7 @@ function smallDigit(p,ch,h){
                 const u=l+Math.floor((x+(k+.5)/5)*(r-l+1)/span);
                 sum+=g.mask[v*g.w+u];
             }
-            a[y*w+x+dx]=Math.min(255,Math.round(sum*1.14/25));
+            a[y*w+x+dx]=Math.min(255,Math.round(sum*1.04/25));
         }
     }else{
         const stroke=Math.max(2,Math.round(h*.115));
@@ -346,33 +367,6 @@ function figures(q,p,cx,y,text,height,col,align){
         x+=g.w+gap;
     });
 }
-// A cool white face with a subtle reflection from the current mode at its
-// foot. Retain the supplied scale geometry, including the redline colours.
-function finishScales(pix,asset){
-    if(/gallery|reduziert/.test(asset))return;
-    const m=asset==='g20_m_fi', sport=/^g20_(sport|plus)/.test(asset);
-    const left=m?[216,175,132,91,126,161,194,228,263]:sport?[417,363,309,265,299,342,385,421]:[412,357,294,235,259,306,354,394];
-    const right=m?[1688,1728,1770,1810,1778,1743,1708,1675,1640]:sport?[1494,1556,1613,1662,1614,1570,1525,1458]:[1516,1580,1650,1710,1661,1616,1564,1511];
-    const rows=m?[138,192,246,300,354,408,462,516,570]:[91,153,222,295,375,455,530,605];
-    [left,right].forEach((xs,side)=>{
-        const tint=palette(asset,!!side)[1];
-        const radius=m?14:18;
-        xs.forEach((cx,j)=>{
-            const w=side?28:j<4?39:28;
-            for(let y=-radius;y<=radius;y++){
-                const k=.23*ease((y+6)/(radius+5))*ease((radius-y)/4);
-                for(let x=cx-w;x<cx+w;x++){
-                    const i=4*((rows[j]+y)*W+x);
-                    if(pix[i]<116||pix[i+1]<116||pix[i+2]<116)continue;
-                    const v=Math.max(pix[i],pix[i+1],pix[i+2]);
-                    if(v-Math.min(pix[i],pix[i+1],pix[i+2])>30)continue;
-                    const light=Math.min(255,v*(1+.09*ease((radius-Math.abs(y))/4)));
-                    for(let c=0;c<3;c++)pix[i+c]=Math.round(light*(1-k*(1-tint[c]/255)));
-                }
-            }
-        });
-    });
-}
 function leftSide(r,bridge,p){
     const q=strip(570,0),fuel=r.pct!==null||r.litres!==null;
     const low=r.pct!==null&&r.pct<=12;
@@ -380,7 +374,7 @@ function leftSide(r,bridge,p){
     if(r.range!==null){
         underlay(q,p,0,316);
         icon(q,15,13,'fuel',low?AMBER:WHITE);
-        const v=String(r.range),width=v.length*21-3;
+        const v=String(r.range),width=v.length*22-3;
         const start=166-Math.round((width+41)/2);
         figures(q,p,start,3,v,28,WHITE,'left');
         label(q,start+width+4,4,43,32,'km','m_tiny',DIM);
@@ -406,7 +400,7 @@ function rightSide(r,p){
     if(r.ambient!==null){
         underlay(q,p,0,202);
         const value=degrees(r.ambient),s=(value>0?'+':'')+value.toFixed(1);
-        const width=(s.length-1)*21+6,start=99-Math.round((width+34)/2);
+        const width=(s.length-1)*22+6,start=99-Math.round((width+34)/2);
         figures(q,p,start,16,s,28,WHITE,'left');
         label(q,start+width+2,18,40,32,unit,'m_tiny',WHITE);
     }
@@ -414,7 +408,7 @@ function rightSide(r,p){
         underlay(q,p,202,258);
         const color=r.hot?RED:WHITE;
         const text=String(Math.round(degrees(r.oil)));
-        const edge=302+Math.round((text.length*19-33)/2);
+        const edge=302+Math.round((text.length*20-33)/2);
         figures(q,p,edge,4,text,25,color,'right');
         label(q,edge+3,2,36,32,unit,'m_tiny',color);
         track(q,212,40,180,(r.oil-50)/100,true,false);
@@ -450,7 +444,7 @@ function updateReadouts(host,p,r,parts){
     const left=host.widgets.get('g20Left'),right=host.widgets.get('g20Right'),mode=host.widgets.get('g20Mode');
     const bridge=box(p.pix,0,PLATE_H,W,H-PLATE_H);
     const edgeL=box(p.pix,0,385,56,209),edgeR=box(p.pix,W-56,385,56,209);
-    const caption=box(p.pix,818,600,284,38);
+    const caption=box(p.pix,818,/_(focus|gallery)$/.test(p.asset)?590:600,284,38);
     if(!r.enabled)clearStrips(host);
     else{
         // The bridge and the side panels share the same continuous gradient.
@@ -494,7 +488,7 @@ function number(p, speed) {
     let dx=Math.floor((a.w-width)/2);
     if(dx<0) throw Error('G20 speed does not fit');
     const face=p.face||(p.face=Array.from({length:a.h},(_,y)=>{
-        const k=.13*ease((y/a.h-.53)/.42);
+        const k=.095*ease((y/a.h-.51)/.43);
         return p.tone.map(v=>Math.round(255+k*(v-255)));
     }));
     digits.forEach(g=>{
@@ -503,7 +497,7 @@ function number(p, speed) {
             const opacity=g.mask[y*g.w+x];
             if(!opacity) continue;
             const o=4*(y*a.w+dx+x);
-            const weight=Math.min(255,opacity*1.14);
+            const weight=opacity;
             if(weight===255){
                 b.buf[o]=face[y][0];b.buf[o+1]=face[y][1];b.buf[o+2]=face[y][2];b.buf[o+3]=255;
             }else blend(b,dx+x,y,face[y],weight/255);
@@ -616,110 +610,159 @@ function roundMask(x,y,w,h,r){
     const u=Math.max(0,r-.5-Math.min(x,w-1-x)),v=Math.max(0,r-.5-Math.min(y,h-1-y));
     return sat(r+.5-Math.sqrt(u*u+v*v));
 }
-function album(q,art,left,top,n,tint){
-    const radius=n*.08, c=[0,0,0];
-    for(let y=0;y<n;y++)for(let x=0;x<n;x++){
-        const a=roundMask(x,y,n,n,radius);
+// Colour sampled in four quadrants of the current artwork. The missing-art
+// sleeve is the same music symbol throughout the cluster, with a mode tint.
+function sleeveLight(art,tone){
+    if(!art)return [[255,103,116],[255,45,95],tone,[121,46,183]];
+    const cells=[[0,0,0],[0,0,0],[0,0,0],[0,0,0]];
+    for(let y=0;y<16;y++)for(let x=0;x<16;x++){
+        const s=(Math.floor((y+.5)*art.size/16)*art.size+Math.floor((x+.5)*art.size/16))*4;
+        const cell=cells[(x>=8?1:0)+(y>=8?2:0)];
+        for(let k=0;k<3;k++)cell[k]+=art.rgba[s+k]/64;
+    }
+    cells.forEach(cell=>{
+        const boost=Math.min(2.4,204/Math.max(1,cell[0],cell[1],cell[2]));
+        for(let k=0;k<3;k++)cell[k]=Math.min(255,cell[k]*boost+.15*tone[k]);
+    });
+    return cells;
+}
+function musicNote(u,v){
+    const beam=u>-.16&&u<.234&&v>-.27-u*.21&&v<-.153-u*.21;
+    const stem=(u>-.16&&u<-.11&&v>-.2&&v<.18)||(u>.184&&u<.234&&v>-.25&&v<.10);
+    const l=u+.232,r=u-.162;
+    const a=v-.19+.24*l,b=v-.112+.24*r;
+    return beam||stem||l*l+1.6*a*a<.0147||r*r+1.6*b*b<.0147;
+}
+function sleeve(q,art,mid,top,n,reveal,light,tone){
+    const left=Math.round(mid-(n+reveal)*.5),radius=.085*n;
+    const cx=left+n*.49+reveal,cy=top+n/2,r=n*.477;
+    const col=[0,0,0],glint=[211,224,255];
+    // Pressed vinyl, with two opposing highlights and a fine outer lip.
+    for(let y=Math.floor(cy-r-1);y<=cy+r+1;y++)for(let x=left+n-11;x<=cx+r+1;x++){
+        const a=x+.5-cx,b=y+.5-cy,d=Math.sqrt(a*a+b*b),f=d/r;
+        if(d>r+.5)continue;
+        const l=(a*.61-b*.792)/Math.max(1,d);
+        const sheen=Math.pow(l*l,4);
+        const groove=.5+.5*Math.cos(d*2.37);
+        const band=(f>.61&&f<.64)||(f>.83&&f<.845);
+        const rim=.62*ease(1-Math.abs(r-d-1)/1.4);
+        const lift=.034+.29*sheen+.04*groove+.10*sheen*groove+rim;
+        for(let k=0;k<3;k++)col[k]=Math.min(255,(band ? .56 : 1)*(glint[k]*lift+.045*tone[k]));
+        if(f<.35)for(let k=0;k<3;k++)col[k]=light[1][k]*(.58+.35*sheen);
+        blend(q,x,y,col,sat(r+.5-d));
+    }
+    // A slim contact shadow falls across the record at the sleeve's edge.
+    for(let j=0;j<n;j++)for(let i=0;i<13;i++)
+        blend(q,left+n+i,top+j,[0,0,0],.85*ease(1-i/13)*ease(j/18)*ease((n-j)/18));
+    for(let j=0;j<n;j++)for(let i=0;i<n;i++){
+        const a=roundMask(i,j,n,n,radius);
         if(!a)continue;
         if(art){
-            const i=4*(Math.floor(y*art.size/n)*art.size+Math.floor(x*art.size/n));
-            for(let k=0;k<3;k++)c[k]=art.rgba[i+k];
+            const s=4*(Math.floor((j+.5)*art.size/n)*art.size+Math.floor((i+.5)*art.size/n));
+            col[0]=art.rgba[s];col[1]=art.rgba[s+1];col[2]=art.rgba[s+2];
         }else{
-            // A dark metallic record with a label in the current mode colour.
-            const u=(x+.5)/n-.5,v=(y+.5)/n-.5;
-            const r=Math.sqrt(u*u+v*v), lobe=.5+.5*Math.cos(2*Math.atan2(v,u)-1.75);
-            const groove=(.5+.5*Math.cos(380*r))*.035;
-            const shine=Math.pow(lobe,5)*.24;
-            const f=r>.438?.16+(.5-u)*.13:r<.156?.68+.22*lobe:.04+groove+shine;
-            for(let k=0;k<3;k++)c[k]=Math.min(255,6+k*4+(r<.156||r>.438?tint[k]:204)*f);
+            const u=(i+.5)/n-.5,v=(j+.5)/n-.5;
+            const fall=ease(.45+v+.28*u),curve=ease(.66+v+.44*u+.22*Math.sin(5*u));
+            const wave=.21*ease(1-Math.abs(v+.41*u-.12)/.12);
+            const note=musicNote(u,v);
+            for(let k=0;k<3;k++){
+                const base=light[0][k]+(light[1][k]-light[0][k])*fall;
+                col[k]=note?252:Math.min(255,base*(1-.82*curve)+light[3][k]*.72*curve+tone[k]*wave);
+            }
         }
-        blend(q,left+x,top+y,c,a);
-        if(!art){
-            const u=(x+.5)/n-.5,v=(y+.5)/n-.5;
-            const beam=u>=-.038&&u<.070&&v>=-.078-u*.21&&v<-.046-u*.21;
-            const stem=(Math.abs(u+.030)<.009&&v>-.060&&v<.067)||(Math.abs(u-.061)<.009&&v>-.083&&v<.043);
-            const head=(a,b)=>a*a+.84*b*b<.00075;
-            if(beam||stem||head(u+.049,v-.066)||head(u-.042,v-.043))blend(q,left+x,top+y,WHITE,1);
-        }
-        const rim=a*(1-roundMask(x-1,y-1,n-2,n-2,radius-1));
-        if(rim)blend(q,left+x,top+y,WHITE,rim*(.48-.34*y/n));
+        blend(q,left+i,top+j,col,a);
+        const edge=a*(1-roundMask(i-1,j-1,n-2,n-2,radius-1));
+        if(edge)blend(q,left+i,top+j,WHITE,edge*(.47-.32*j/n));
     }
 }
 function timeline(q,x,y,w,pct,tint){
-    if(!finite(pct))return;
+    if(!finite(pct)||w<24)return;
     const lit=Math.round(w*sat(pct/100)),c=[0,0,0];
     for(let i=0;i<w;i++){
         const fade=ease(i/Math.max(1,lit));
-        for(let k=0;k<3;k++)c[k]=Math.round(tint[k]+(255-tint[k])*fade*.90);
-        for(let j=0;j<5;j++)blend(q,x+i,y+j,i<lit?c:WHITE,roundMask(i,j,w,5,2.5)*(i<lit?1:.24));
+        for(let k=0;k<3;k++)c[k]=Math.round(tint[k]+(255-tint[k])*(.38+.55*fade));
+        for(let j=0;j<6;j++)blend(q,x+i,y+j,i<lit?c:WHITE,roundMask(i,j,w,6,3)*(i<lit?1:.27));
     }
     for(let i=-6;i<=6;i++)for(let j=-6;j<=6;j++)
-        blend(q,x+lit+i,y+2+j,WHITE,sat(5.5-Math.sqrt(i*i+j*j)));
+        blend(q,x+lit+i,y+3+j,WHITE,sat(5.6-Math.sqrt(i*i+j*j)));
+}
+// Fit an entire song title on two lines when possible. Keep the artist
+// smaller and in a separate line, including on the narrow Sport Focus dial.
+function musicTitle(q,title,artist,w){
+    const room=w-10,small='v_artist',big='v_title';
+    const width=(t,f)=>textRaster.measure(t,f,0);
+    const full=fit(title,big,2000);
+    let pivot=-1,score=Infinity;
+    if(width(full,big)>room){
+        for(let i=1;i<full.length;i++)if(full[i]===' '){
+            const size=Math.max(width(full.slice(0,i),small),width(full.slice(i+1),small));
+            if(size<=room&&size<score){score=size;pivot=i}
+        }
+    }
+    const artistText=fit(artist,small,room);
+    if(pivot>=0){
+        label(q,0,220,w,31,full.slice(0,pivot),small,WHITE);
+        label(q,0,250,w,31,full.slice(pivot+1),small,WHITE);
+        label(q,0,281,w,31,artistText,small,[187,197,216]);
+    }else{
+        const f=width(full,big)<=room?big:small;
+        label(q,0,(f===big?228:234)+(artist?0:12),w,42,fit(title,f,room),f,WHITE);
+        label(q,0,271,w,31,artistText,small,[205,214,228]);
+    }
 }
 function musicPanel(host,p,meta,art){
     const dash=p.view==='dash';
     const left=p.a.x+p.a.w/2,right=p.shift?p.shift.a.x-p.shift.a.w/2:1200;
     const w=dash?408:2*Math.min(204,Math.floor(960-left-6),Math.floor(right-960-6));
     const tint=palette(p.asset,false)[1],mid=w/2;
-    const hue=art?art.tint.map((c,k)=>Math.min(255,1.32*c+.25*tint[k])):tint;
-    // Keep progress updates cheap. Regenerate the artwork and lettering only
-    // on a track, layout or cover change.
     const key=JSON.stringify([meta[0],meta[1],meta[5],dash,w,finite(meta[2])]);
     if(!p.musicBase||p.musicBase.key!==key){
         const q=dash?box(p.pix,756,446,408,128):box(p.pix,960-mid,211,w,375);
         const title=meta[0]||(meta[1]?'Titel unbekannt':'Keine Musik'),artist=meta[1]||'';
+        const light=sleeveLight(art,tint),col=[0,0,0];
         if(dash){
-            for(let y=0;y<128;y++)for(let x=0;x<408;x++){
-                const a=roundMask(x,y,408,128,24);
+            for(let y=0;y<128;y++)for(let x=0;x<w;x++){
+                const a=roundMask(x,y,w,128,26);
                 if(!a)continue;
-                blend(q,x,y,[11,14,23],.97*a);
-                blend(q,x,y,hue,.41*ease(1-Math.abs(x-48)/305)*a);
-                const edge=a*(1-roundMask(x-2,y-2,404,124,22));
-                blend(q,x,y,WHITE,edge*(.23-.14*y/128));
+                const f=.38*ease(1-x/w),g=y/128;
+                for(let k=0;k<3;k++)col[k]=6+k*4+f*(light[0][k]*(1-g)+light[2][k]*g)+.05*tint[k];
+                blend(q,x,y,col,.96*a);
+                const rim=a*(1-roundMask(x-1,y-1,w-2,126,25));
+                if(rim)blend(q,x,y,WHITE,rim*(.42-.30*g));
             }
-            album(q,art,14,14,100,tint);
-            const row=(s,y,font,col)=>overlay(q,130,y,258,42,
-                textRaster.drawText(258,42,fit(s,font,253),{font,color:col.concat(255),align:'left'}));
-            row(title,15,'v_title',WHITE);row(artist,57,'v_artist',[218,220,229]);
+            sleeve(q,art,78,13,102,29,light,tint);
+            const row=(s,y,font,color)=>overlay(q,154,y,240,42,
+                textRaster.drawText(240,42,fit(s,font,235),{font,color:color.concat(255),align:'left'}));
+            const font=textRaster.measure(title,'v_title',0)<=235?'v_title':'v_artist';
+            row(title,font==='v_title'?11:17,font,WHITE);
+            row(artist,55,'v_artist',[211,219,232]);
         }else{
-            const reflection=[0,0,0];
-            for(let y=0;y<375;y++)for(let x=0;x<w;x++){
-                const dx=Math.abs(x-mid+.5);
-                const soft=ease((mid-dx)/Math.max(35,mid-98))*ease(y/37)*ease((375-y)/60);
-                const dy=(y-106)/240;
-                const f=ease(1-Math.sqrt(.42*dx*dx/(mid*mid)+dy*dy));
-                blend(q,x,y,hue,soft*(.11+.87*f));
-                if(art&&y<244&&dx>100){
-                    // Reflect the outer colours of the actual cover into the glass.
-                    const u=Math.floor(art.size*(x<mid ? .14 : .86));
-                    const v=Math.floor((art.size-1)*sat((y-10)/204));
-                    const i=4*(u+v*art.size);
-                    const glow=.36*soft*ease(1-(dx-100)/65)*ease((238-y)/84);
-                    for(let j=0;j<3;j++)reflection[j]=art.rgba[i+j];
-                    blend(q,x,y,reflection,glow);
-                }
-                // Two receding bevels echo the dial geometry on either side.
-                if(dx>102&&y<220){
-                    const d=Math.abs(y-103),a=dx-109-.48*d;
-                    const light=.42*ease(1-Math.abs(a)/2)+.18*ease(1-Math.abs(a)/16)
-                        +.21*ease(1-Math.abs(a-12)/2);
-                    if(light)blend(q,x,y,tint,soft*light*ease((110-d)/47));
+            // A broad, feathered reflection carries the sleeve colours into the dial.
+            for(let y=0;y<375;y++){
+                const v=ease(y/212),fade=ease(y/43)*ease((375-y)/174);
+                const l=light[0].map((c,k)=>c*(1-v)+v*light[2][k]);
+                const r=light[1].map((c,k)=>c*(1-v)+v*light[3][k]);
+                for(let x=0;x<w;x++){
+                    const u=x/w,dx=Math.abs(x-mid+.5);
+                    const soft=fade*ease((mid-dx)/Math.max(32,mid-98));
+                    const glow=.72*ease(1-Math.abs(y-122)/224)+.19;
+                    for(let k=0;k<3;k++)col[k]=Math.min(255,glow*(l[k]*(1-u)+r[k]*u)+.09*tint[k]);
+                    blend(q,x,y,col,soft*.89);
                 }
             }
-            album(q,art,mid-102,8,204,tint);
-            const f=textRaster.measure(fit(title,'v_title',620),'v_title',0)<=w-14?'v_title':'v_artist';
-            label(q,0,f==='v_title'?222:229,w,42,fit(title,f,w-14),f,WHITE);
-            label(q,0,266,w,31,fit(artist,'v_artist',w-18),'v_artist',[213,222,235]);
+            const n=214,reveal=Math.min(78,w-n-24);
+            sleeve(q,art,mid,5,n,reveal,light,tint);
+            musicTitle(q,title,artist,w);
         }
-        p.musicBase={key,rect:q.rect,buf:q.buf};
+        p.musicBase={key,rect:q.rect,buf:q.buf,hue:light[0]};
     }
     const q={rect:p.musicBase.rect,buf:Buffer.from(p.musicBase.buf)};
     const pct=meta[0]?meta[2]:null;
-    if(dash)timeline(q,131,101,251,pct,tint);
+    if(dash)timeline(q,155,100,229,pct,p.musicBase.hue);
     else if(finite(pct)){
-        const margin=Math.max(14,mid-165);
-        timeline(q,margin,315,w-2*margin,pct,tint);
-        [meta[3],meta[4]].forEach((s,i)=>figures(q,p,i?w-margin:margin,332,s,21,[218,225,237],i?'right':'left'));
+        const margin=Math.max(16,mid-167);
+        timeline(q,margin,319,w-2*margin,pct,p.musicBase.hue);
+        [meta[3],meta[4]].forEach((s,i)=>figures(q,p,i?w-margin:margin,338,s,19,[212,220,232],i?'right':'left'));
     }
     return q;
 }
@@ -767,7 +810,7 @@ function centre(host,x,p,now,full,parts){
     const q=p.card,r=q.rect;
     if(!slide){
         if(!full&&!overlap&&old&&p.musicBase&&p.musicBase===p.lastMusicBase){
-            const y=p.view==='dash'?92:306;
+            const y=p.view==='dash'?92:313;
             parts.push({rect:{x:r.x,y:r.y+y,w:r.w,h:r.h-y},buf:q.buf.slice(y*r.w*4)});
         }else parts.push(q);
         p.lastMusicBase=p.musicBase;return;
